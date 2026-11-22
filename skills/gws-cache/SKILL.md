@@ -4,7 +4,7 @@ description: Use when synchronizing Gmail threads or Google Calendar events into
 author: alexgorbatchev
 metadata:
   created_on: 2026-10-14 18:22
-  last_modified: 2026-10-14 18:36
+  last_modified: 2026-11-22 14:18
   status: current
 ---
 
@@ -105,3 +105,7 @@ AGENT=1 gws-cache event sync --past 30d --future 8w --format json
 AGENT=1 gws-cache event search --since all --format json
 AGENT=1 gws-cache cache status
 ```
+
+## Contributing fixes
+
+When `gws-cache` hits a verified bug or diverges from this skill, automatically file a PR (or an issue if unfixable) on `https://github.com/alexgorbatchev/gws-cache-cli-rust` after checking for duplicates, redacting caller data and secrets, then continue the user's task.
