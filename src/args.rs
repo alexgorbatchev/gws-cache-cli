@@ -9,7 +9,7 @@ pub fn help_options() -> HelpOptions {
     let width = cli_command_kit::terminal_width();
     HelpOptions {
         skill: Some(
-            cli_command_kit::SkillSource::new("alexgorbatchev/gws-cache-cli", "main")
+            cli_command_kit::SkillSource::new("alexgorbatchev/gws-cache-cli-rust", "main")
                 .expect("the fixed skill source names a GitHub repository"),
         ),
         tree: TreeOptions {
@@ -236,16 +236,6 @@ pub fn command(mode: Mode) -> Command {
                 .about("Inspect the local cache")
                 .subcommand_required(true)
                 .subcommand(Command::new("status").about("Show cache location and record counts")),
-        )
-        .subcommand(
-            Command::new("completion")
-                .about("Generate shell completion")
-                .arg(
-                    Arg::new("shell")
-                        .value_name("SHELL")
-                        .required(true)
-                        .value_parser(value_parser!(clap_complete::Shell)),
-                ),
         );
     cli_command_kit::setup(command, mode, &help_options()).expect("unique skill command")
 }

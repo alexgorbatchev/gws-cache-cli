@@ -141,4 +141,4 @@ async fn cancellation_and_broken_writers_are_reported_without_panics() {
     assert!(String::from_utf8(err).unwrap().starts_with("[ERR]"));
 }
 
-const INSTALL_TEXT: &str = "Install the gws-cache skill using the Skills CLI:\n\n  npx skills add alexgorbatchev/gws-cache-cli --skill gws-cache\n\nSkill:\n\n  https://github.com/alexgorbatchev/gws-cache-cli/tree/main/skills/gws-cache\n";
+const INSTALL_TEXT: &str = "Install the gws-cache skill using the Skills CLI:\n\n  npx skills add alexgorbatchev/gws-cache-cli-rust --skill gws-cache\n\nSkill:\n\n  https://github.com/alexgorbatchev/gws-cache-cli-rust/tree/main/skills/gws-cache\n";

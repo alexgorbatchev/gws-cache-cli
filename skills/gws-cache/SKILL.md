@@ -4,11 +4,15 @@ description: Use when synchronizing Gmail threads or Google Calendar events into
 author: alexgorbatchev
 metadata:
   created_on: 2026-10-14 18:22
-  last_modified: 2026-11-22 14:18
+  last_modified: 2026-11-29 09:56
   status: current
 ---
 
 Set `AGENT=1`, `true`, or `yes` for compact key:value records and status prefixes. This guide describes the local Rust implementation; its binary and skill publication are pending.
+
+## Install the skill
+
+Run `gws-cache skill install <dir>` to fetch the configured skill and its companion files using Git. It creates missing parent directories, rejects an existing `<dir>/gws-cache`, and prints `installed: <path>` on success. Run `gws-cache help skill install` for argument help.
 
 ## Global interface
 
@@ -80,7 +84,7 @@ Searches literal cached summary/description/location/organizer text, oldest firs
 
 Prints location/topics/conversations/messages/calendar_events. Counts cover the entire cache, including mail whose former topic was removed.
 
-## `gws-cache completion <SHELL>`
+## `gws-cache completion <shell>`
 
 Prints a shell completion script for bash/zsh/fish/powershell/elvish. No cache or API access.
 

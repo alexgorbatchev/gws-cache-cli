@@ -50,24 +50,13 @@ pub async fn entry(
     let result = if matches.get_flag("version") {
         writeln!(out, "{}", env!("CARGO_PKG_VERSION")).map_err(Error::from)
     } else if matches.subcommand_name() == Some("skill") {
-        cli_command_kit::write_skill(
-            &args::command(mode),
-            &matches,
-            &args::help_options(),
-            &mut out,
-        )
-        .map(|_| ())
-        .map_err(Error::from)
-    } else if let Some(("completion", sub)) = matches.subcommand() {
-        let mut completion = Vec::new();
-        clap_complete::generate(
-            *sub.get_one::<clap_complete::Shell>("shell")
-                .expect("validated shell"),
-            &mut command,
-            "gws-cache",
-            &mut completion,
-        );
-        out.write_all(&completion).map_err(Error::from)
+        cli_command_kit::write_skill(&command, &matches, &args::help_options(), &mut out)
+            .map(|_| ())
+            .map_err(Error::from)
+    } else if matches.subcommand_name() == Some("completion") {
+        cli_command_kit::write_completion(&command, &matches, &mut out)
+            .map(|_| ())
+            .map_err(Error::from)
     } else if matches.subcommand_name().is_none() {
         command.write_long_help(&mut out).map_err(Error::from)
     } else {
