@@ -6,6 +6,8 @@ mod export;
 mod mail;
 mod message;
 pub mod model;
+mod pattern;
+mod progress;
 mod store;
 mod window;
 
@@ -15,6 +17,7 @@ pub use client::Client;
 pub use export::{ExportFormat, ExportOptions, export_topic};
 pub use mail::{MailOptions, sync_all_topics, sync_query, sync_topic};
 pub use message::convert_thread;
+pub use progress::Progress;
 pub use store::{EventFilter, MessageFilter, Store};
 pub use window::Window;
 
@@ -23,7 +26,7 @@ pub use window::Window;
 pub enum Error {
     #[error("{0}")]
     Invalid(String),
-    #[error("topic not found: {0}")]
+    #[error("{0:?}: topic not found")]
     TopicNotFound(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
@@ -33,7 +36,14 @@ pub enum Error {
     Sqlite(#[from] rusqlite::Error),
     #[error(transparent)]
     Regex(#[from] regex::Error),
-    #[error("Google Workspace request failed (exit {exit:?}, HTTP {code:?}): {message}")]
+    #[error("running {program}: {source}")]
+    Spawn {
+        program: String,
+        source: std::io::Error,
+    },
+    #[error("classifier rules {path}: {source}")]
+    Rules { path: String, source: Box<Error> },
+    #[error("gws {}{}: {message}", exit.map_or("was terminated".into(), |status| format!("failed with exit status {status}")), code.map_or(String::new(), |status| format!(" (HTTP {status})")))]
     Workspace {
         exit: Option<i32>,
         code: Option<u16>,

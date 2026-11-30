@@ -1,14 +1,18 @@
-use crate::{Error, args, output};
-use chrono::{DateTime, Utc};
+use crate::{
+    Error, args,
+    output::{self, Tag},
+};
+use chrono::{DateTime, SecondsFormat, SubsecRound, Utc};
 use cli_command_kit::{
     Mode,
     clap::{ArgMatches, parser::ValueSource},
 };
 use gws_cache::{
     CalendarOptions, Classifier, Client, EventFilter, ExportFormat, ExportOptions, MailOptions,
-    MessageFilter, Store, Window,
+    MessageFilter, Progress, Store, Window, model::MailSyncResult,
 };
-use std::{io::Write, path::PathBuf, time::Duration};
+use std::{future::Future, io::Write, path::PathBuf, pin::pin, time::Duration};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 fn text<'a>(matches: &'a ArgMatches, key: &str) -> &'a str {
@@ -20,16 +24,118 @@ fn window(matches: &ArgMatches, key: &str) -> Window {
 fn explicit(matches: &ArgMatches, key: &str) -> bool {
     matches.value_source(key) == Some(ValueSource::CommandLine)
 }
+fn rfc3339(value: DateTime<Utc>) -> String {
+    value.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+fn enabled(matches: &ArgMatches, key: &str) -> bool {
+    matches.get_flag(key)
+}
+/// An empty value means the filter is not set.
+fn filter(matches: &ArgMatches, key: &str) -> Option<String> {
+    matches
+        .get_one::<String>(key)
+        .filter(|value| !value.is_empty())
+        .cloned()
+}
 fn date(value: Option<DateTime<Utc>>, mode: Mode) -> String {
     value.map_or_else(
         || "never".into(),
         |d| {
             if mode == Mode::Agent {
-                d.to_rfc3339()
+                rfc3339(d)
             } else {
                 d.format("%Y-%m-%d %H:%M").to_string()
             }
         },
+    )
+}
+
+fn json(matches: &ArgMatches) -> bool {
+    text(matches, "format").eq_ignore_ascii_case("json")
+}
+/// How dates are shown to people; agents get the stored timestamps.
+const DATE: &str = "%b %d, %Y";
+
+fn require_one_target(sub: &ArgMatches) -> Result<(), Error> {
+    let chosen = [
+        sub.contains_id("topic"),
+        enabled(sub, "all"),
+        filter(sub, "query").is_some(),
+    ];
+    match chosen.into_iter().filter(|c| *c).count() {
+        0 => Err(Error::Usage(
+            "name a topic to sync, or pass --all for every topic, or --query for a one-off search",
+        )),
+        1 => Ok(()),
+        _ => Err(Error::Usage("choose one of a topic name, --all or --query")),
+    }
+}
+/// The installed Google Workspace CLI. Looking it up on PATH first also finds
+/// the script wrappers npm installs on Windows.
+fn workspace(root: &ArgMatches) -> Result<Client, gws_cache::Error> {
+    Client::new(
+        which::which("gws").unwrap_or_else(|_| "gws".into()),
+        *root
+            .get_one::<Duration>("timeout")
+            .expect("validated timeout"),
+    )
+}
+fn channel() -> (Progress, mpsc::UnboundedReceiver<String>) {
+    let (sender, lines) = mpsc::unbounded_channel();
+    (Progress::new(sender), lines)
+}
+/// Runs a synchronization while printing its status lines as they arrive.
+async fn reporting<T>(
+    sync: impl Future<Output = T>,
+    mut lines: mpsc::UnboundedReceiver<String>,
+    err: &mut dyn Write,
+    mode: Mode,
+) -> T {
+    let mut sync = pin!(sync);
+    loop {
+        // A closed stderr must not stop a running synchronization.
+        tokio::select! {
+            biased;
+            Some(line) = lines.recv() => {
+                let _ = output::progress(err, mode, &line);
+            }
+            result = &mut sync => {
+                while let Ok(line) = lines.try_recv() {
+                    let _ = output::progress(err, mode, &line);
+                }
+                return result;
+            }
+        }
+    }
+}
+/// Prints one outcome, leading with the shortfall: a caller that reads only the
+/// success line must not mistake a partial sync for a complete one.
+fn report(out: &mut dyn Write, mode: Mode, result: &MailSyncResult) -> std::io::Result<()> {
+    let target = &result.target;
+    if let Some(error) = &result.error {
+        return output::status(out, mode, Tag::Error, &format!("{target}: {error}"));
+    }
+    if result.threads_remaining > 0 {
+        output::status(
+            out,
+            mode,
+            Tag::Warn,
+            &format!(
+                "{target}: {} of {} new conversations fetched; {} remaining, run again or raise --max-threads",
+                result.threads_fetched,
+                result.threads_fetched + result.threads_remaining,
+                result.threads_remaining
+            ),
+        )?;
+    }
+    output::status(
+        out,
+        mode,
+        Tag::Ok,
+        &format!(
+            "{target}: {} conversations, {} messages",
+            result.threads_fetched, result.messages_ingested
+        ),
     )
 }
 
@@ -40,13 +146,13 @@ pub async fn run(
     mode: Mode,
     cancel: &CancellationToken,
 ) -> Result<(), Error> {
-    let path = root
-        .get_one::<PathBuf>("db")
-        .cloned()
-        .unwrap_or_else(args::cache_path);
+    let path = args::selected_cache(root.get_one::<PathBuf>("db").map(PathBuf::as_path));
     let (subject, group) = root.subcommand().expect("required subject");
     let (verb, sub) = group.subcommand().expect("required verb");
-    let now = Utc::now();
+    let now = Utc::now().trunc_subsecs(0);
+    if subject == "message" && verb == "sync" {
+        require_one_target(sub)?;
+    }
     // Cross-flag calendar validation is entirely offline and precedes file access.
     if subject == "event"
         && verb == "sync"
@@ -68,7 +174,12 @@ pub async fn run(
         ("topic", "add") => {
             let topic =
                 store.create_topic(text(sub, "topic"), text(sub, "name"), text(sub, "query"))?;
-            output::status(out, mode, "OK", &format!("Tracking {}", topic.slug))?;
+            output::status(
+                out,
+                mode,
+                Tag::Ok,
+                &format!("Now tracking {:?} ({})", topic.slug, topic.display_name),
+            )?;
         }
         ("topic", "list") => output::rows(
             out,
@@ -93,8 +204,8 @@ pub async fn run(
             output::status(
                 out,
                 mode,
-                "OK",
-                &format!("Removed topic {}", text(sub, "topic")),
+                Tag::Ok,
+                &format!("Stopped tracking {:?}", text(sub, "topic")),
             )?;
         }
         ("cache", "status") => {
@@ -122,12 +233,12 @@ pub async fn run(
         ("message", "search") => {
             let messages = store.messages(&MessageFilter {
                 keyword: text(sub, "words").into(),
-                topic: sub.get_one::<String>("topic").cloned(),
-                human_only: sub.get_flag("human-only"),
+                topic: filter(sub, "topic"),
+                human_only: enabled(sub, "human-only"),
                 since: window(sub, "since").start(now)?,
                 ..Default::default()
             })?;
-            if text(sub, "format") == "json" {
+            if json(sub) {
                 output::json(out, &messages)?;
             } else {
                 output::rows(
@@ -142,9 +253,7 @@ pub async fn run(
                                     m.date_iso
                                 } else {
                                     DateTime::parse_from_rfc3339(&m.date_iso)
-                                        .map_or(m.date_iso.clone(), |d| {
-                                            d.format("%Y-%m-%d").to_string()
-                                        })
+                                        .map_or(m.date_iso.clone(), |d| d.format(DATE).to_string())
                                 },
                                 if m.from_name.is_empty() {
                                     m.from_address
@@ -165,8 +274,8 @@ pub async fn run(
                 &store,
                 text(sub, "topic"),
                 &ExportOptions {
-                    human_only: sub.get_flag("human-only"),
-                    format: if text(sub, "format") == "json" {
+                    human_only: enabled(sub, "human-only"),
+                    format: if json(sub) {
                         ExportFormat::Json
                     } else {
                         ExportFormat::Markdown
@@ -175,127 +284,93 @@ pub async fn run(
                 },
                 now,
             )?;
-            writeln!(out, "{}", body.trim_end_matches('\n'))?;
+            writeln!(out, "{body}")?;
         }
         ("message", "sync") => {
-            let client = Client::new(
-                "gws".into(),
-                *root
-                    .get_one::<Duration>("timeout")
-                    .expect("validated timeout"),
-            )?;
+            let client = workspace(root)?;
+            let (progress, lines) = channel();
             let rules = Classifier::load(&args::rules_path())?;
             let options = MailOptions {
-                force_full: sub.get_flag("force-full"),
+                force_full: enabled(sub, "force-full"),
                 since: window(sub, "since"),
                 since_explicit: explicit(sub, "since"),
-                max_threads: *sub.get_one::<u32>("max-threads").expect("validated limit") as usize,
+                max_threads: match *sub.get_one::<i64>("max-threads").expect("defaulted limit") {
+                    limit if limit > 0 => usize::try_from(limit).unwrap_or(usize::MAX),
+                    _ => MailOptions::default().max_threads,
+                },
+                progress,
             };
-            let all = sub.get_flag("all");
-            let results = if all {
-                gws_cache::sync_all_topics(&mut store, &client, &rules, &options, cancel, now)
-                    .await?
-            } else {
-                vec![if sub.contains_id("query") {
-                    gws_cache::sync_query(
-                        &mut store,
-                        &client,
-                        &rules,
-                        text(sub, "query"),
-                        &options,
-                        cancel,
-                        now,
-                    )
-                    .await?
+            let all = enabled(sub, "all");
+            let sync = async {
+                Ok::<_, gws_cache::Error>(if all {
+                    gws_cache::sync_all_topics(&mut store, &client, &rules, &options, cancel, now)
+                        .await?
+                } else if let Some(query) = filter(sub, "query") {
+                    vec![
+                        gws_cache::sync_query(
+                            &mut store, &client, &rules, &query, &options, cancel, now,
+                        )
+                        .await?,
+                    ]
                 } else {
-                    gws_cache::sync_topic(
-                        &mut store,
-                        &client,
-                        &rules,
-                        text(sub, "topic"),
-                        &options,
-                        cancel,
-                        now,
-                    )
-                    .await?
-                }]
+                    vec![
+                        gws_cache::sync_topic(
+                            &mut store,
+                            &client,
+                            &rules,
+                            text(sub, "topic"),
+                            &options,
+                            cancel,
+                            now,
+                        )
+                        .await?,
+                    ]
+                })
             };
-            let failures = results.iter().filter(|r| r.error.is_some()).count();
-            if results.is_empty() && text(sub, "format") != "json" {
-                writeln!(out, "No topics tracked yet.")?;
+            let results = reporting(sync, lines, err, mode).await?;
+            for warning in results.iter().flat_map(|r| &r.warnings) {
+                output::status(err, mode, Tag::Warn, warning)?;
             }
-            if text(sub, "format") == "json" {
+            if json(sub) {
                 if all {
                     output::json(out, &results)?;
                 } else {
                     output::json(out, &results[0])?;
                 }
-            }
-            for result in results {
-                for warning in result.warnings {
-                    output::status(err, mode, "WARN", &warning)?;
-                }
-                if text(sub, "format") != "json" {
-                    if let Some(error) = result.error {
-                        output::status(err, mode, "WARN", &format!("{}: {error}", result.target))?;
-                    } else {
-                        if result.threads_remaining > 0 {
-                            output::status(
-                                err,
-                                mode,
-                                "WARN",
-                                &format!(
-                                    "{} threads remain for {}",
-                                    result.threads_remaining, result.target
-                                ),
-                            )?;
-                        }
-                        output::status(
-                            out,
-                            mode,
-                            "OK",
-                            &format!(
-                                "{}: {} threads fetched, {} messages saved",
-                                result.target, result.threads_fetched, result.messages_ingested
-                            ),
-                        )?;
-                    }
+            } else if results.is_empty() {
+                writeln!(out, "No topics tracked yet.")?;
+            } else {
+                for result in &results {
+                    report(out, mode, result)?;
                 }
             }
+            let failures = results.iter().filter(|r| r.error.is_some()).count();
             if failures > 0 {
                 return Err(Error::Partial(failures));
             }
         }
         ("event", "sync") => {
-            let client = Client::new(
-                "gws".into(),
-                *root
-                    .get_one::<Duration>("timeout")
-                    .expect("validated timeout"),
-            )?;
-            let result = gws_cache::sync_calendar(
-                &mut store,
-                &client,
-                &CalendarOptions {
-                    calendar_id: text(sub, "calendar-id").into(),
-                    past: window(sub, "past"),
-                    future: window(sub, "future"),
-                    force_full: sub.get_flag("force-full"),
-                    window_explicit: explicit(sub, "past") || explicit(sub, "future"),
-                },
-                cancel,
-                now,
-            )
-            .await?;
-            if text(sub, "format") == "json" {
+            let client = workspace(root)?;
+            let (progress, lines) = channel();
+            let options = CalendarOptions {
+                calendar_id: text(sub, "calendar-id").into(),
+                past: window(sub, "past"),
+                future: window(sub, "future"),
+                force_full: enabled(sub, "force-full"),
+                window_explicit: explicit(sub, "past") || explicit(sub, "future"),
+                progress,
+            };
+            let sync = gws_cache::sync_calendar(&mut store, &client, &options, cancel, now);
+            let result = reporting(sync, lines, err, mode).await?;
+            if json(sub) {
                 output::json(out, &result)?;
             } else {
                 output::status(
                     out,
                     mode,
-                    "OK",
+                    Tag::Ok,
                     &format!(
-                        "{}: {} events saved, {} cancelled",
+                        "{}: {} entries saved ({} cancelled)",
                         result.calendar_id, result.events_ingested, result.events_deleted
                     ),
                 )?;
@@ -304,11 +379,11 @@ pub async fn run(
         ("event", "search") => {
             let events = store.events(&EventFilter {
                 keyword: text(sub, "words").into(),
-                calendar: Some(text(sub, "calendar-id").into()),
-                topic: sub.get_one::<String>("topic").cloned(),
+                calendar: filter(sub, "calendar-id"),
+                topic: filter(sub, "topic"),
                 since: window(sub, "since").start(now)?,
             })?;
-            if text(sub, "format") == "json" {
+            if json(sub) {
                 output::json(out, &events)?;
             } else {
                 output::rows(
@@ -321,12 +396,12 @@ pub async fn run(
                             vec![
                                 e.start_time.map_or_else(
                                     || "unknown".into(),
-                                    |t| {
-                                        if mode == Mode::Agent && !e.all_day {
-                                            t.to_rfc3339()
-                                        } else {
+                                    |t| match mode {
+                                        Mode::Human => t.format(DATE).to_string(),
+                                        Mode::Agent if e.all_day => {
                                             t.format("%Y-%m-%d").to_string()
                                         }
+                                        Mode::Agent => rfc3339(t),
                                     },
                                 ),
                                 e.start_time
@@ -338,7 +413,7 @@ pub async fn run(
                             ]
                         })
                         .collect(),
-                    "No saved calendar events match that search.",
+                    "No saved calendar entries match that search.",
                 )?;
             }
         }

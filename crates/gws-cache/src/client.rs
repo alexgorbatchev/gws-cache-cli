@@ -123,7 +123,10 @@ impl Client {
             .kill_on_drop(true);
         #[cfg(unix)]
         command.process_group(0);
-        let mut child = command.spawn()?;
+        let mut child = command.spawn().map_err(|source| Error::Spawn {
+            program: self.program.display().to_string(),
+            source,
+        })?;
         let pid = child.id();
         let mut stdout = child.stdout.take().expect("piped stdout");
         let mut stderr = child.stderr.take().expect("piped stderr");

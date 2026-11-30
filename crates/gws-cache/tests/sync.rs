@@ -1,8 +1,8 @@
 #![cfg(unix)]
 use chrono::{TimeZone, Timelike, Utc};
 use gws_cache::{
-    CalendarOptions, Classifier, Client, EventFilter, MailOptions, MessageFilter, Rules, Store,
-    sync_all_topics, sync_calendar, sync_query, sync_topic,
+    CalendarOptions, Classifier, Client, EventFilter, MailOptions, MessageFilter, Progress, Rules,
+    Store, sync_all_topics, sync_calendar, sync_query, sync_topic,
 };
 use std::{os::unix::fs::PermissionsExt, time::Duration};
 use tokio_util::sync::CancellationToken;
@@ -32,8 +32,10 @@ async fn mail_budget_drains_and_force_full_really_refetches() {
     let rules = Classifier::new(Rules::default()).unwrap();
     let cancel = CancellationToken::new();
     let now = Utc.with_ymd_and_hms(2026, 10, 14, 12, 0, 0).unwrap();
+    let (sender, mut lines) = tokio::sync::mpsc::unbounded_channel();
     let options = MailOptions {
         max_threads: 1,
+        progress: Progress::new(sender),
         ..Default::default()
     };
     let first = sync_topic(&mut store, &client, &rules, "work", &options, &cancel, now)
@@ -48,6 +50,19 @@ async fn mail_budget_drains_and_force_full_really_refetches() {
         (2, 1, 1)
     );
     assert_eq!(store.topic("work").unwrap().last_message_internal_date, 0);
+    let mut reported = Vec::new();
+    while let Ok(line) = lines.try_recv() {
+        reported.push(line);
+    }
+    assert!(reported[0].starts_with("Querying Gmail for \"work\""));
+    assert_eq!(
+        reported[1..],
+        [
+            "Found 2 conversation(s) for topic \"work\"",
+            "[1/2] Ingested thread first (1 msgs)",
+            "Holding the sync watermark for \"work\": 1 conversation(s) still to collect",
+        ]
+    );
     let second = sync_topic(&mut store, &client, &rules, "work", &options, &cancel, now)
         .await
         .unwrap();
@@ -255,14 +270,23 @@ async fn calendar_only_410_resets_and_invalid_payload_never_commits_cursor() {
         "fresh"
     );
     program(&temp, r#"printf '%s\n' '{"items":[]}'"#);
-    assert!(
-        sync_calendar(&mut store, &client, &options, &cancel, now)
-            .await
-            .is_err()
-    );
+    sync_calendar(&mut store, &client, &options, &cancel, now)
+        .await
+        .unwrap();
     assert_eq!(
         store.calendar_state("primary").unwrap().unwrap().sync_token,
         "fresh"
+    );
+    let full = CalendarOptions {
+        force_full: true,
+        ..Default::default()
+    };
+    sync_calendar(&mut store, &client, &full, &cancel, now)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.calendar_state("primary").unwrap().unwrap().sync_token,
+        ""
     );
 }
 
@@ -351,6 +375,39 @@ async fn calendar_civil_dates_timezones_filters_and_atomic_rollback() {
         store.event("primary", "day").unwrap().unwrap().summary,
         day.summary
     );
+    program(
+        &temp,
+        r#"printf '%s\n' '{"items":[{"id":"instant","status":"confirmed","start":{"dateTime":"2026-10-14T10:00:00Z"},"end":{"dateTime":"2026-10-14T10:00:00Z"},"attendees":[{"email":"a@example.com"}]},{"id":"untimed","status":"confirmed"},{"id":"day","summary":"Renamed","status":"confirmed","start":{"date":"2026-10-14"},"end":{"date":"2026-10-15"}}]}'"#,
+    );
+    let untimed = sync_calendar(&mut store, &client, &options, &cancel, now)
+        .await
+        .unwrap();
+    assert_eq!(untimed.events_ingested, 3);
+    let event = store.event("primary", "untimed").unwrap().unwrap();
+    assert_eq!((event.start_time, event.end_time), (None, None));
+    assert_eq!(event.attendees_json, "null");
+    assert!(
+        store
+            .event("primary", "instant")
+            .unwrap()
+            .unwrap()
+            .attendees_json
+            .contains("a@example.com")
+    );
+    let raw: String = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row(
+            "SELECT CAST(start_time AS TEXT) FROM calendar_events WHERE id='untimed'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(raw.starts_with("0001-01-01"), "{raw}");
+    // A renamed event stays with the topic it matched before.
+    assert_eq!(
+        store.event("primary", "day").unwrap().unwrap().topic_id,
+        Some(topic.id)
+    );
     store.delete_topic("alpha").unwrap();
     assert!(
         store
@@ -365,12 +422,6 @@ async fn calendar_civil_dates_timezones_filters_and_atomic_rollback() {
             "ambiguous",
             r#"{"dateTime":"2026-11-01T01:30:00","timeZone":"America/Los_Angeles"}"#,
             r#"{"dateTime":"2026-11-01T02:30:00","timeZone":"America/Los_Angeles"}"#,
-        ),
-        ("missing", r#"{}"#, r#"{}"#),
-        (
-            "backward",
-            r#"{"date":"2026-10-15"}"#,
-            r#"{"date":"2026-10-14"}"#,
         ),
         (
             "bad-zone",

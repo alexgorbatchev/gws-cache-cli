@@ -1,8 +1,8 @@
 use crate::{
-    Client, Error, Result, Store, Window,
+    Client, Error, Progress, Result, Store, Window,
     model::{CalendarEvent, CalendarParams, CalendarState, EventDetail, EventTime, Topic},
 };
-use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeDelta, TimeZone, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, TimeDelta, TimeZone, Utc};
 use regex::Regex;
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
@@ -13,6 +13,8 @@ pub struct CalendarOptions {
     pub future: Window,
     pub force_full: bool,
     pub window_explicit: bool,
+    /// Receives human-readable status lines.
+    pub progress: Progress,
 }
 impl Default for CalendarOptions {
     fn default() -> Self {
@@ -22,6 +24,7 @@ impl Default for CalendarOptions {
             future: Window::Relative(TimeDelta::weeks(4)),
             force_full: false,
             window_explicit: false,
+            progress: Progress::default(),
         }
     }
 }
@@ -58,11 +61,22 @@ pub async fn sync_calendar(
         && previous.as_ref().is_some_and(|s| !s.sync_token.is_empty());
     let bounded = CalendarParams {
         calendar_id: calendar.into(),
-        time_min: start.map(|t| t.to_rfc3339()),
-        time_max: end.map(|t| t.to_rfc3339()),
+        time_min: start.map(rfc3339),
+        time_max: end.map(rfc3339),
         ..Default::default()
     };
+    let progress = &options.progress;
+    let windowed = format!(
+        "Running windowed sync for calendar {calendar:?} ({} to {})...",
+        start.map_or("the beginning".into(), |t| t.format("%Y-%m-%d").to_string()),
+        end.map_or("the end of time".into(), |t| t
+            .format("%Y-%m-%d")
+            .to_string()),
+    );
     let page = if delta {
+        progress.send(format!(
+            "Running incremental delta sync for calendar {calendar:?}..."
+        ));
         match client
             .calendar_events(
                 CalendarParams {
@@ -80,19 +94,17 @@ pub async fn sync_calendar(
             }) => {
                 store.clear_calendar(calendar)?;
                 delta = false;
+                progress.send("Sync token expired, falling back to a windowed re-sync...".into());
+                progress.send(windowed);
                 client.calendar_events(bounded, cancel).await?
             }
             Err(error) => return Err(error),
         }
     } else {
+        progress.send(windowed);
         client.calendar_events(bounded, cancel).await?
     };
-    if page.next_sync_token.is_empty() {
-        return Err(Error::Invalid(
-            "Calendar's final page did not provide a sync token; no fetched records were committed"
-                .into(),
-        ));
-    }
+    progress.send(format!("Fetched {} calendar event(s)", page.items.len()));
     let matcher = Matcher::new(store.topics()?)?;
     let mut records = Vec::new();
     for detail in &page.items {
@@ -108,11 +120,19 @@ pub async fn sync_calendar(
         events_ingested: records.len(),
         events_deleted: records.iter().filter(|e| e.is_deleted).count(),
     };
-    let (window_start, window_end) = if delta {
-        let state = previous.as_ref().expect("delta has stored state");
-        (state.window_start, state.window_end)
-    } else {
-        (start, end)
+    // A response without a cursor keeps the one that produced it, as Google
+    // still accepts it. A full fetch without one is followed by another.
+    let (sync_token, window_start, window_end) = match previous {
+        Some(state) if delta => (
+            if page.next_sync_token.is_empty() {
+                state.sync_token
+            } else {
+                page.next_sync_token
+            },
+            state.window_start,
+            state.window_end,
+        ),
+        _ => (page.next_sync_token, start, end),
     };
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
@@ -121,14 +141,35 @@ pub async fn sync_calendar(
         &records,
         &CalendarState {
             calendar_id: calendar.into(),
-            sync_token: page.next_sync_token,
+            sync_token,
             last_synced_at: now,
             window_start,
             window_end,
         },
         !delta,
     )?;
+    for (index, record) in records.iter().enumerate() {
+        let done = index + 1;
+        if done % PROGRESS_INTERVAL == 0 || done == records.len() {
+            progress.send(format!(
+                "[{done}/{}] Ingested calendar event: {:?}",
+                records.len(),
+                record.summary
+            ));
+        }
+    }
+    progress.send(format!(
+        "Calendar sync complete: {} ingested ({} cancelled/deleted).",
+        result.events_ingested, result.events_deleted
+    ));
     Ok(result)
+}
+
+/// Throttles per-event progress lines on large syncs.
+const PROGRESS_INTERVAL: usize = 5;
+
+fn rfc3339(time: DateTime<Utc>) -> String {
+    time.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
 struct Matcher(Vec<(Regex, i64)>);
@@ -187,18 +228,6 @@ fn convert_event(
     }
     let start = parse_time(&detail.start)?;
     let end = parse_time(&detail.end)?;
-    if !deleted && (start.is_none() || end.is_none()) {
-        return Err(Error::Invalid(format!(
-            "Calendar event {} has no valid start/end",
-            detail.id
-        )));
-    }
-    if start.zip(end).is_some_and(|(s, e)| e <= s) {
-        return Err(Error::Invalid(format!(
-            "Calendar event {} has a nonpositive duration",
-            detail.id
-        )));
-    }
     Ok(CalendarEvent {
         id: detail.id.clone(),
         calendar_id: calendar.into(),
@@ -212,7 +241,11 @@ fn convert_event(
         all_day: !detail.start.date.is_empty(),
         status: detail.status.clone(),
         is_deleted: deleted,
-        attendees_json: serde_json::to_string(&detail.attendees)?,
+        attendees_json: if detail.attendees.is_empty() {
+            "null".into()
+        } else {
+            serde_json::to_string(&detail.attendees)?
+        },
         html_link: detail.html_link.clone(),
         i_cal_uid: detail.i_cal_uid.clone(),
         created_at: now,

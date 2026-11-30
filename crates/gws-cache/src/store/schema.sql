@@ -9,7 +9,7 @@ CREATE TABLE IF NOT EXISTS topic_queries (
  query_string TEXT NOT NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(topic_id,query_string)
 );
 CREATE TABLE IF NOT EXISTS threads (
- id TEXT PRIMARY KEY, history_id TEXT NOT NULL, snippet TEXT, last_synced_at DATETIME NOT NULL
+ id TEXT PRIMARY KEY, topic_id INTEGER REFERENCES topics(id) ON DELETE SET NULL, history_id TEXT NOT NULL, snippet TEXT, last_synced_at DATETIME NOT NULL
 );
 CREATE TABLE IF NOT EXISTS thread_topics (
  thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS thread_topics (
 );
 CREATE TABLE IF NOT EXISTS messages (
  id TEXT PRIMARY KEY, thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+ topic_id INTEGER REFERENCES topics(id) ON DELETE SET NULL,
  internal_date INTEGER NOT NULL, date_iso TEXT NOT NULL, from_address TEXT NOT NULL, from_name TEXT,
  to_address TEXT NOT NULL, subject TEXT NOT NULL, snippet TEXT NOT NULL, body_plain TEXT,
  is_automated BOOLEAN NOT NULL DEFAULT 0, classification_reason TEXT, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -39,6 +40,8 @@ CREATE TABLE IF NOT EXISTS sync_runs (
  new_max_history_id TEXT, error_message TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_thread_topics_topic ON thread_topics(topic_id);
+CREATE INDEX IF NOT EXISTS idx_messages_topic_date ON messages(topic_id,internal_date ASC);
+CREATE INDEX IF NOT EXISTS idx_messages_topic_automated ON messages(topic_id,is_automated);
 CREATE INDEX IF NOT EXISTS idx_messages_date ON messages(internal_date);
 CREATE INDEX IF NOT EXISTS idx_calendar_events_window ON calendar_events(start_time,end_time);
 CREATE INDEX IF NOT EXISTS idx_calendar_events_topic ON calendar_events(topic_id);

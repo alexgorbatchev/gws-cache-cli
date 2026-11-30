@@ -151,6 +151,9 @@ pub struct Topic {
 pub struct Message {
     pub id: String,
     pub thread_id: String,
+    /// The topic that last fetched the message, as the Go application reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic_id: Option<i64>,
     pub topic_ids: Vec<i64>,
     pub internal_date: i64,
     pub date_iso: String,
@@ -169,6 +172,7 @@ pub struct Message {
 pub struct CalendarEvent {
     pub id: String,
     pub calendar_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topic_id: Option<i64>,
     pub summary: String,
     pub description: String,

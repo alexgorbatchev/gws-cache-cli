@@ -17,7 +17,7 @@
 
 1. Opening a cache performs blocking filesystem and SQLite operations. Each store owns one connection; synchronization borrows it exclusively. Nothing runs at import time. New Unix cache files use mode `0600` and newly created parent directories use `0700`; existing permissions are retained.
 2. Mail sync reads listing pages into memory and deduplicates thread IDs. Failed downloads consume budget and hold the date watermark. Completed threads commit atomically. Warm topics search from their watermark minus one day unless an explicit window or full sync overrides it. Messages absent from a later response remain cached. Snippets supply `body_plain`; complete MIME bodies and attachments are not fetched.
-3. Calendar sync saves fetched records and their final cursor together. Delta requests omit date bounds. Typed HTTP 410 clears that calendar before fetching a replacement; other errors retain it. Explicit windows and full sync replace the previous scope after successful conversion. Sparse cancellations preserve known details; unknown cancellations may have no timestamps. All-day records retain a civil date through `all_day`. Ambiguous local times without an explicit offset fail.
+3. Calendar sync saves fetched records and their final cursor together. Delta requests omit date bounds. Typed HTTP 410 clears that calendar before fetching a replacement; other errors retain it. Explicit windows and full sync replace the previous scope after successful conversion. Sparse cancellations preserve known details; unknown cancellations may have no timestamps. All-day records retain a civil date through `all_day`. Events without times are kept with unknown times, and a response without a cursor keeps the previous one. Ambiguous local times without an explicit offset fail.
 4. Each `gws` invocation has its own deadline, including pipe drainage; a zero duration disables that deadline while preserving cancellation. Cancellation or timeout kills the Unix process group and reaps the direct child; other platforms terminate the direct child. Authentication belongs to `gws`, and subprocesses inherit the caller's environment. Offline operations launch no subprocess and make no network requests.
 5. Typed errors retain SQLite, JSON, I/O, cancellation and structured Google failures. Search treats `%` and `_` literally. Timeline export defaults to human messages from four weeks and emits `[]` for an empty JSON result.
 
@@ -28,10 +28,10 @@
 
 # Installation
 
-This unpublished implementation crate belongs to the `gws-cache-cli` repository. From a consumer beside that repository:
+The crate belongs to the `gws-cache-cli` repository and is not on crates.io:
 
 ```sh
-cargo add gws-cache --path ../gws-cache-cli/crates/gws-cache
+cargo add gws-cache --git https://github.com/alexgorbatchev/gws-cache-cli
 ```
 
 # Quick Start
@@ -64,7 +64,8 @@ assert!(messages.is_empty());
 | `Client::new`, `list_threads`, `get_thread`, `calendar_events` | Invoke a selected executable with a per-request deadline and cancellation token; a zero duration disables the deadline. |
 | `sync_topic`, `sync_query`, `sync_all_topics` | Synchronize mail with `MailOptions` and a caller-supplied clock. Missing topics auto-register. All-topic sync continues ordinary failures and returns per-topic error fields. |
 | `sync_calendar` | Synchronize with `CalendarOptions`, typed failures and atomic cursor updates. |
-| `Classifier::new`, `Classifier::load`, `convert_thread` | Classify and validate native Gmail payloads. Additional JSON rules append to built-in sender patterns. |
+| `Progress::new` | Send the status lines of a synchronization to a channel through `MailOptions.progress` or `CalendarOptions.progress`. |
+| `Classifier::new`, `Classifier::load`, `convert_thread` | Classify and validate native Gmail payloads. Additional JSON rules append to built-in sender patterns and use Go regular expression syntax. |
 | `export_topic` | Return Markdown or formatted JSON using `ExportOptions`. |
 | `Window` | Parse `all`, UTC dates, or nonnegative integers with `h`, `d`, `w`, `m`, `y`; months mean 30 days, years 365 days. |
 
@@ -82,7 +83,7 @@ assert!(messages.is_empty());
 
 # Compatibility
 
-Opening an original Go cache performs a transactional, one-way migration, preserving records and decoding the Go SQLite driver's timestamps. The resulting cache supports multiple topic memberships and calendar-scoped event IDs. Message JSON exposes `topic_ids` rather than singular `topic_id`. Keep a copy if the cache still needs to be used by the Go application. Future schemas and invalid legacy relationships fail without committing a migration.
+Opening an original Go cache performs a transactional migration, preserving records and decoding the Go SQLite driver's timestamps. The resulting cache supports multiple topic memberships and calendar-scoped event IDs. It keeps the Go columns, including `topic_id` on threads and messages, and stores unknown times as Go's zero time, so the Go application can read it and sync mail into it. Memberships and cursors it writes are picked up on the next open. Its calendar sync fails, because event IDs are no longer unique across calendars. Message JSON carries both `topic_id` and `topic_ids`. Future schemas and invalid legacy relationships fail without committing a migration.
 
 Verification covers Linux subprocesses, SQLite and local fixtures. Live Google accounts and macOS/Windows subprocess behavior remain unverified. [DEPENDENCIES.md](DEPENDENCIES.md) records source provenance and dependency choices.
 

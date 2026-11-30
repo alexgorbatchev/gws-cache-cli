@@ -1,15 +1,18 @@
 use cli_command_kit::{
     HelpOptions, Mode, TreeOptions,
-    clap::{Arg, ArgAction, ArgGroup, Command, value_parser},
+    clap::{self, Arg, ArgAction, Command, builder::TypedValueParser, value_parser},
 };
 use gws_cache::Window;
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 pub fn help_options() -> HelpOptions {
     let width = cli_command_kit::terminal_width();
     HelpOptions {
         skill: Some(
-            cli_command_kit::SkillSource::new("alexgorbatchev/gws-cache-cli-rust", "main")
+            cli_command_kit::SkillSource::new("alexgorbatchev/gws-cache-cli", "main")
                 .expect("the fixed skill source names a GitHub repository"),
         ),
         tree: TreeOptions {
@@ -17,6 +20,18 @@ pub fn help_options() -> HelpOptions {
             ..Default::default()
         },
         ..Default::default()
+    }
+}
+/// The cache file a command opens: an explicit nonempty path, with a quoted
+/// leading `~` expanded, or the platform default.
+pub fn selected_cache(explicit: Option<&Path>) -> PathBuf {
+    let Some(path) = explicit.filter(|p| !p.as_os_str().is_empty()) else {
+        return cache_path();
+    };
+    match (path.strip_prefix("~"), dirs::home_dir()) {
+        (Ok(rest), Some(home)) if rest.as_os_str().is_empty() => home,
+        (Ok(rest), Some(home)) => home.join(rest),
+        _ => path.into(),
     }
 }
 pub fn cache_path() -> PathBuf {
@@ -58,21 +73,34 @@ fn timeout(value: &str) -> Result<Duration, String> {
     };
     Ok(Duration::from_nanos(nanos.max(0) as u64))
 }
-fn window(name: &'static str, default: &'static str) -> Arg {
+fn window(name: &'static str, default: &'static str, help: &'static str) -> Arg {
     Arg::new(name)
         .long(name)
+        .allow_hyphen_values(true)
         .default_value(default)
         .value_parser(value_parser!(Window))
-        .help("Lookback/window: all, YYYY-MM-DD, or integer h/d/w/m/y")
+        .help(help)
 }
 fn format(values: &'static [&'static str], default: &'static str) -> Arg {
     Arg::new("format")
         .long("format")
         .value_parser(values.to_vec())
+        .ignore_case(true)
         .default_value(default)
-        .help("Output format")
+        .help(if default == "table" {
+            "Output style: table or json"
+        } else {
+            "Output style: markdown or json"
+        })
 }
-fn boolean(name: &'static str, default: &'static str) -> Arg {
+/// A string flag. Values may start with a dash, as excluding Gmail terms do.
+fn string(name: &'static str, help: &'static str) -> Arg {
+    Arg::new(name)
+        .long(name)
+        .allow_hyphen_values(true)
+        .help(help)
+}
+fn boolean(name: &'static str, default: &'static str, help: &'static str) -> Arg {
     Arg::new(name)
         .long(name)
         .action(ArgAction::Set)
@@ -80,162 +108,181 @@ fn boolean(name: &'static str, default: &'static str) -> Arg {
         .require_equals(true)
         .default_missing_value("true")
         .default_value(default)
-        .value_parser(value_parser!(bool))
-        .help("Select human-written email only")
+        .value_parser(clap::builder::BoolishValueParser::new())
+        .help(help)
 }
 fn topic() -> Arg {
-    Arg::new("topic").value_name("TOPIC").value_parser(text)
+    Arg::new("topic").value_name("topic").value_parser(text)
 }
-fn calendar() -> Arg {
-    Arg::new("calendar-id")
-        .long("calendar-id")
-        .default_value("primary")
-        .help("Google Calendar ID")
+fn calendar(help: &'static str) -> Arg {
+    string("calendar-id", help).default_value("primary")
 }
-fn force() -> Arg {
-    Arg::new("force-full")
-        .long("force-full")
-        .action(ArgAction::SetTrue)
-        .help("Refetch the full requested window")
-}
+const HUMAN_ONLY: &str = "Leave out automatic notifications and receipts";
 fn search(subject: &'static str, since: &'static str) -> Command {
+    let message = subject == "message";
     let command = Command::new("search")
-        .about(if subject == "message" {
-            "Search cached email"
+        .about(if message {
+            "Search saved email without going online"
         } else {
-            "Search cached calendar events"
+            "Search saved calendar entries without going online"
         })
-        .arg(Arg::new("words").value_name("WORDS"))
-        .arg(Arg::new("topic").long("topic").help("Filter by topic slug"))
-        .arg(window("since", since))
+        .arg(Arg::new("words").value_name("words"))
+        .arg(string(
+            "topic",
+            if message {
+                "Only look inside this topic"
+            } else {
+                "Only show entries matched to this topic"
+            },
+        ))
+        .arg(window(
+            "since",
+            since,
+            if message {
+                "How far back to search: a span like 14d, a date like 2026-06-01, or all"
+            } else {
+                "How far back to include: a span like 4w, a date like 2026-06-01, or all"
+            },
+        ))
         .arg(format(&["table", "json"], "table"));
-    if subject == "message" {
-        command.arg(boolean("human-only", "false"))
+    if message {
+        command.arg(boolean("human-only", "false", HUMAN_ONLY))
     } else {
-        command.arg(calendar())
+        command.arg(calendar("Which calendar to read"))
     }
 }
 pub fn command(mode: Mode) -> Command {
     let command = Command::new("gws-cache")
         .about("Keep a fast local copy of your email and calendar")
+        .long_about(
+            "gws-cache keeps a local copy of your Gmail threads and Google Calendar events so you can search and export them without waiting on the network.",
+        )
         .arg(
-            Arg::new("db")
-                .long("db")
+            string("db", "Path to the local cache file")
                 .global(true)
-                .value_parser(value_parser!(PathBuf))
-                .help("Local SQLite cache path"),
+                .value_parser(clap::builder::OsStringValueParser::new().map(PathBuf::from)),
         )
         .arg(
             Arg::new("timeout")
                 .long("timeout")
                 .global(true)
                 .allow_hyphen_values(true)
-                .default_value("2m")
+                .default_value("2m0s")
                 .value_parser(timeout)
-                .help("Per-request Go duration; nonpositive disables the deadline"),
+                .help("How long to wait for a single Google Workspace request; zero or less waits without a limit"),
         )
         .arg(
             Arg::new("version")
+                .short('v')
                 .long("version")
                 .action(ArgAction::SetTrue)
-                .help("Print the raw version"),
+                .help("Print the version and exit"),
         )
         .subcommand(
-            Command::new("topic")
-                .about("Manage tracked topics")
-                .subcommand_required(true)
+            Command::new("cache")
+                .about("Inspect the local copy itself")
                 .subcommand(
-                    Command::new("add")
-                        .about("Track a topic")
-                        .arg(topic().required(true))
-                        .arg(
-                            Arg::new("name")
-                                .long("name")
-                                .default_value("")
-                                .help("Display name"),
-                        )
-                        .arg(
-                            Arg::new("query")
-                                .long("query")
-                                .default_value("")
-                                .help("Gmail search query"),
-                        ),
-                )
-                .subcommand(Command::new("list").about("List tracked topics"))
-                .subcommand(
-                    Command::new("rm")
-                        .visible_alias("remove")
-                        .about("Remove a topic while preserving cached records")
-                        .arg(topic().required(true)),
-                ),
-        )
-        .subcommand(
-            Command::new("message")
-                .about("Sync, search and export email")
-                .subcommand_required(true)
-                .subcommand(
-                    Command::new("sync")
-                        .about("Fetch Gmail threads into the cache")
-                        .arg(topic())
-                        .arg(
-                            Arg::new("all")
-                                .long("all")
-                                .action(ArgAction::SetTrue)
-                                .help("Sync every tracked topic"),
-                        )
-                        .arg(
-                            Arg::new("query")
-                                .long("query")
-                                .value_parser(text)
-                                .help("Sync an ad-hoc Gmail search"),
-                        )
-                        .group(
-                            ArgGroup::new("target")
-                                .args(["topic", "all", "query"])
-                                .required(true)
-                                .multiple(false),
-                        )
-                        .arg(force())
-                        .arg(window("since", "4w"))
-                        .arg(
-                            Arg::new("max-threads")
-                                .long("max-threads")
-                                .default_value("25")
-                                .value_parser(value_parser!(u32).range(1..))
-                                .help("Maximum uncached thread fetch attempts"),
-                        )
-                        .arg(format(&["table", "json"], "table")),
-                )
-                .subcommand(search("message", "14d"))
-                .subcommand(
-                    Command::new("export")
-                        .about("Export a topic timeline")
-                        .arg(topic().required(true))
-                        .arg(boolean("human-only", "true"))
-                        .arg(window("since", "4w"))
-                        .arg(format(&["markdown", "json"], "markdown")),
+                    Command::new("status").about("Show what the local copy currently holds"),
                 ),
         )
         .subcommand(
             Command::new("event")
-                .about("Sync and search calendar events")
-                .subcommand_required(true)
+                .about("Fetch and read your calendar entries")
+                .subcommand(search("event", "4w"))
                 .subcommand(
                     Command::new("sync")
-                        .about("Fetch Google Calendar events")
-                        .arg(calendar())
-                        .arg(window("past", "4w"))
-                        .arg(window("future", "4w"))
-                        .arg(force())
+                        .about("Fetch calendar entries into the local copy")
+                        .arg(calendar("Which calendar to copy"))
+                        .arg(window(
+                            "past",
+                            "4w",
+                            "How far back to include: a span like 4w, a date like 2026-06-01, or all",
+                        ))
+                        .arg(window(
+                            "future",
+                            "4w",
+                            "How far ahead to include: a span like 4w, a date like 2026-12-01, or all",
+                        ))
+                        .arg(boolean(
+                            "force-full",
+                            "false",
+                            "Fetch the whole window again instead of only what changed",
+                        ))
                         .arg(format(&["table", "json"], "table")),
-                )
-                .subcommand(search("event", "4w")),
+                ),
         )
         .subcommand(
-            Command::new("cache")
-                .about("Inspect the local cache")
-                .subcommand_required(true)
-                .subcommand(Command::new("status").about("Show cache location and record counts")),
+            Command::new("message")
+                .about("Fetch and read your email")
+                .subcommand(
+                    Command::new("export")
+                        .about("Write a topic's email out as a timeline")
+                        .arg(topic().required(true))
+                        .arg(boolean("human-only", "true", HUMAN_ONLY))
+                        .arg(window(
+                            "since",
+                            "4w",
+                            "How far back to include: a span like 4w, a date like 2026-06-01, or all",
+                        ))
+                        .arg(format(&["markdown", "json"], "markdown")),
+                )
+                .subcommand(search("message", "14d"))
+                .subcommand(
+                    Command::new("sync")
+                        .about("Fetch new email into the local copy")
+                        .long_about("Fetch new email into the local copy.\n\nName a topic to sync the search it stands for, pass --all for every topic, or pass --query to fetch a one-off search without tracking it.")
+                        .arg(topic())
+                        .arg(boolean("all", "false", "Sync every topic you track"))
+                        .arg(string(
+                            "query",
+                            "Fetch a one-off search instead of a topic (for example 'is:unread')",
+                        ))
+                        .arg(boolean(
+                            "force-full",
+                            "false",
+                            "Fetch everything again instead of only what changed",
+                        ))
+                        .arg(window(
+                            "since",
+                            "4w",
+                            "How far back to look: a span like 4w or 30d, a date like 2026-06-01, or all",
+                        ))
+                        .arg(
+                            Arg::new("max-threads")
+                                .long("max-threads")
+                                .allow_negative_numbers(true)
+                                .default_value("25")
+                                .value_parser(value_parser!(i64))
+                                .help("New conversations to download in one run; any left over are reported and collected next run"),
+                        )
+                        .arg(format(&["table", "json"], "table")),
+                ),
+        )
+        .subcommand(
+            Command::new("topic")
+                .about("Name the searches you want kept up to date")
+                .subcommand(
+                    Command::new("add")
+                        .about("Start tracking a new topic")
+                        .arg(topic().value_name("name").required(true))
+                        .arg(
+                            string("name", "Friendly name to show in listings").default_value(""),
+                        )
+                        .arg(
+                            string(
+                                "query",
+                                "Email search to collect for this topic (for example 'category:promotions')",
+                            )
+                            .default_value(""),
+                        ),
+                )
+                .subcommand(Command::new("list").about("Show the topics you are tracking"))
+                .subcommand(
+                    Command::new("rm")
+                        .visible_alias("remove")
+                        .about("Stop tracking a topic and keep its saved email")
+                        .arg(topic().value_name("name").required(true)),
+                ),
         );
     cli_command_kit::setup(command, mode, &help_options()).expect("unique skill command")
 }

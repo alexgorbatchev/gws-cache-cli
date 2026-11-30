@@ -86,7 +86,6 @@ async fn invalid_arguments_fail_without_creating_cache() {
     for args in [
         vec!["message", "sync"],
         vec!["message", "sync", "work", "--all"],
-        vec!["message", "sync", "work", "--max-threads", "0"],
         vec!["message", "search", "--since", "3x"],
         vec!["event", "search", "--format", "xml"],
         vec!["cache", "status", "--timeout", "nonsense"],

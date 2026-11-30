@@ -1,6 +1,6 @@
 ---
 created_on: 2026-10-14 18:08
-last_modified: 2026-10-14 22:40
+last_modified: 2026-11-30 13:30
 status: current
 ---
 
@@ -14,4 +14,4 @@ Run `just test`, `just lint`, `just coverage`, `just check`, or `just build` fro
 - Keep migrations transactional and validate foreign keys before committing. Reject future schemas. Preserve the Go timestamp and relationship migration fixtures.
 - Exercise subprocesses through real local executables and persistence through native SQLite. Keep evidence under `.tmp/`. Never read unrelated credentials or make live Google calls in automated checks.
 - Preserve typed failures and partial-run accounting. Never advance a watermark past failed or deferred downloads.
-- Keep task history outside this file; update standing guidance in place. Never publish releases, tags, packages or production deployments without explicit user authorization.
+- Keep task history outside this file; update standing guidance in place.

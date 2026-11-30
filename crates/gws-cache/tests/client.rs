@@ -161,7 +161,7 @@ async fn deadline_and_cancellation_terminate_inherited_pipe_holders() {
     let missing = Client::new(temp.path().join("missing"), Duration::from_secs(1)).unwrap();
     assert!(matches!(
         missing.list_threads("", &CancellationToken::new()).await,
-        Err(Error::Io(_))
+        Err(Error::Spawn { .. })
     ));
     assert!(matches!(
         client.list_threads("", &cancel).await,

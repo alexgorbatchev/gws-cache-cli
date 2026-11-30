@@ -63,6 +63,7 @@ pub fn convert_thread(
             Ok(Message {
                 id: message.id.clone(),
                 thread_id: detail.id.clone(),
+                topic_id: None,
                 topic_ids: Vec::new(),
                 internal_date,
                 date_iso: at.to_rfc3339_opts(SecondsFormat::Secs, true),

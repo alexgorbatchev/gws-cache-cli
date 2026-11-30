@@ -103,7 +103,7 @@ fn gmail_sync_search_export_and_incremental_flags_use_real_subprocesses() {
     );
     let mut human = command(&dir, &["message", "search", "--since", "all"]);
     human.env("AGENT", "0");
-    assert!(okay(human.output().unwrap()).contains("| date"));
+    assert!(okay(human.output().unwrap()).contains("│ DATE"));
     let markdown = okay(run(&dir, &["message", "export", "work", "--since", "all"]));
     assert!(markdown.contains("Some & details next"));
     assert!(!markdown.contains("receipt"));
@@ -168,7 +168,7 @@ fn gmail_sync_search_export_and_incremental_flags_use_real_subprocesses() {
         1
     );
     okay(run(&dir, &["message", "sync", "--all"]));
-    assert!(okay(run(&dir, &["topic", "list"])).contains("last_synced:2026"));
+    assert!(okay(run(&dir, &["topic", "list"])).contains("last_synced:20"));
     let mut human = command(&dir, &["topic", "list"]);
     human.env("AGENT", "0");
     okay(human.output().unwrap());
@@ -258,12 +258,15 @@ fn partial_thread_failures_and_failed_topics_keep_json_clean_and_return_failure(
         serde_json::from_slice::<Value>(&result.stdout).unwrap()["threads_remaining"],
         2
     );
-    assert!(String::from_utf8_lossy(&result.stderr).contains("WARN:"));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("WARN: thread a:"));
     let table = okay(run(
         &dir,
         &["message", "sync", "work", "--max-threads", "1"],
     ));
-    assert!(table.contains("OK:"));
+    assert_eq!(
+        table,
+        "WARN: work: 0 of 2 new conversations fetched; 2 remaining, run again or raise --max-threads\nOK: work: 0 conversations, 0 messages\n"
+    );
     executable(
         &dir,
         "printf '%s\\n' '{\"error\":{\"code\":403,\"message\":\"Denied\"}}'; exit 1",
@@ -274,7 +277,12 @@ fn partial_thread_failures_and_failed_topics_keep_json_clean_and_return_failure(
         let errors = String::from_utf8_lossy(&result.stderr);
         assert_eq!(errors.matches("ERR:").count(), 1);
         assert!(!errors.contains("Usage:"));
-        if format == "json" {
+        if format == "table" {
+            assert_eq!(
+                String::from_utf8_lossy(&result.stdout),
+                "ERR: work: gws failed with exit status 1 (HTTP 403): Denied\n"
+            );
+        } else {
             assert!(
                 serde_json::from_slice::<Value>(&result.stdout).unwrap()[0]["error"]
                     .as_str()
@@ -313,6 +321,138 @@ fn classifier_errors_only_affect_incoming_mail_and_empty_all_is_a_json_array() {
 }
 
 #[test]
+fn go_flag_forms_progress_and_empty_filters_are_accepted() {
+    let temp = fixture();
+    let dir = temp.path().canonicalize().unwrap();
+    std::fs::create_dir_all(dir.join("config")).unwrap();
+    executable(&dir, &fixture_script());
+    assert_eq!(
+        okay(run(
+            &dir,
+            &[
+                "topic",
+                "add",
+                "work",
+                "--name",
+                "Work",
+                "--query",
+                "-label:other"
+            ],
+        )),
+        "OK: Now tracking \"work\" (Work)\n"
+    );
+    let synced = run(
+        &dir,
+        &[
+            "message",
+            "sync",
+            "work",
+            "--all=false",
+            "--query=",
+            "--force-full=1",
+            "--max-threads",
+            "-1",
+            "--since",
+            "all",
+        ],
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&synced.stderr)
+            .lines()
+            .collect::<Vec<_>>(),
+        [
+            "Querying Gmail for \"work\": \"-label:other\"...",
+            "Found 1 conversation(s) for topic \"work\"",
+            "[1/1] Ingested thread thread (2 msgs)",
+        ]
+    );
+    assert_eq!(okay(synced), "OK: work: 1 conversations, 2 messages\n");
+    let mut human = command(&dir, &["event", "sync", "--past", "all", "--future", "all"]);
+    let synced = human.env("AGENT", "0").output().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&synced.stderr)
+            .lines()
+            .collect::<Vec<_>>(),
+        [
+            "[gws-cache] Running windowed sync for calendar \"primary\" (the beginning to the end of time)...",
+            "[gws-cache] Fetched 2 calendar event(s)",
+            "[gws-cache] [2/2] Ingested calendar event: \"\"",
+            "[gws-cache] Calendar sync complete: 2 ingested (1 cancelled/deleted).",
+        ]
+    );
+    assert_eq!(
+        okay(synced),
+        "[OK] primary: 2 entries saved (1 cancelled)\n"
+    );
+    for (subject, filters) in [
+        ("message", &["--topic="][..]),
+        ("event", &["--topic=", "--calendar-id="]),
+    ] {
+        let mut args = vec![subject, "search", "--since", "all", "--format", "JSON"];
+        args.extend(filters);
+        assert_eq!(
+            json_output(&dir, &args).as_array().unwrap().len(),
+            2,
+            "{subject}"
+        );
+    }
+    let messages = json_output(
+        &dir,
+        &["message", "search", "--since", "all", "--format", "json"],
+    );
+    assert_eq!(messages[0]["topic_id"], 1);
+    let events = okay(run(
+        &dir,
+        &["event", "search", "--format", "json", "--since", "all"],
+    ));
+    assert!(events.contains("\"topic_id\": 1"), "{events}");
+    let mut human = command(&dir, &["message", "search", "--since", "all"]);
+    let table = okay(human.env("AGENT", "0").output().unwrap());
+    assert!(table.contains("Jun 01, 2026"), "{table}");
+    let mut human = command(&dir, &["topic", "list"]);
+    assert!(okay(human.env("AGENT", "0").output().unwrap()).contains("LAST SYNCED"));
+    let mut human = command(&dir, &["topic", "rm", "missing"]);
+    let failed = human.env("AGENT", "0").output().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&failed.stderr),
+        "[ERROR] \"missing\": topic not found\n"
+    );
+    assert_eq!(
+        okay(run(&dir, &["topic", "rm", "work"])),
+        "OK: Stopped tracking \"work\"\n"
+    );
+}
+
+#[test]
+fn a_quoted_home_path_is_expanded_and_an_empty_one_selects_the_default() {
+    let temp = fixture();
+    let dir = temp.path().canonicalize().unwrap();
+    for (db, location) in [
+        ("~/custom/cache.db", "custom/cache.db"),
+        ("", "xdg/gws-cache/cache.db"),
+    ] {
+        let mut status = Command::new(env!("CARGO_BIN_EXE_gws-cache"));
+        status
+            .env("HOME", &dir)
+            .env("XDG_CACHE_HOME", dir.join("xdg"))
+            .env("AGENT", "1")
+            .args(["cache", "status", "--db", db]);
+        assert!(okay(status.output().unwrap()).starts_with(&format!("location:~/{location}\t")));
+        assert!(dir.join(location).exists());
+    }
+}
+
+#[test]
+fn a_missing_workspace_cli_is_named() {
+    let temp = fixture();
+    let dir = temp.path().canonicalize().unwrap();
+    let mut sync = command(&dir, &["message", "sync", "--query", "x"]);
+    let failed = sync.env("PATH", &dir).output().unwrap();
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("ERR: running gws: "));
+}
+
+#[test]
 fn deadlines_signals_metadata_and_offline_validation_have_native_exit_behavior() {
     let temp = fixture();
     let dir = temp.path().canonicalize().unwrap();
@@ -347,7 +487,7 @@ fn deadlines_signals_metadata_and_offline_validation_have_native_exit_behavior()
             1
         );
     }
-    assert_eq!(okay(run(&dir, &["--version"])), "0.1.0\n");
+    assert_eq!(okay(run(&dir, &["-v"])), "2.1.0\n");
     assert!(okay(run(&dir, &["skill"])).contains("npx skills add"));
     for shell in ["bash", "zsh", "fish", "powershell", "elvish"] {
         assert!(!okay(run(&dir, &["completion", shell])).is_empty());

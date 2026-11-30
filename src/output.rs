@@ -1,4 +1,5 @@
 use cli_command_kit::{Mode, display_message};
+use comfy_table::{ContentLineStyle, LineStyle, TableStyle, presets::UTF8_FULL_CONDENSED};
 use std::io::{self, Write};
 
 fn terminal_text(message: &str) -> String {
@@ -9,17 +10,38 @@ fn terminal_text(message: &str) -> String {
         .collect()
 }
 
-pub fn status(out: &mut dyn Write, mode: Mode, kind: &str, message: &str) -> io::Result<()> {
-    writeln!(
-        out,
-        "{} {}",
-        if mode == Mode::Agent {
-            format!("{kind}:")
-        } else {
-            format!("[{kind}]")
-        },
-        terminal_text(message)
-    )
+/// One rule under the header and none between rows.
+const STYLE: TableStyle = UTF8_FULL_CONDENSED
+    .header_lines(ContentLineStyle::new('│', '│', '│'))
+    .header_separator(LineStyle::new('├', '─', '┼', '┤'))
+    .content_lines(ContentLineStyle::new('│', '│', '│'));
+
+#[derive(Clone, Copy)]
+pub enum Tag {
+    Ok,
+    Warn,
+    Error,
+}
+
+pub fn status(out: &mut dyn Write, mode: Mode, tag: Tag, message: &str) -> io::Result<()> {
+    let tag = match (tag, mode) {
+        (Tag::Ok, Mode::Human) => "[OK]",
+        (Tag::Ok, Mode::Agent) => "OK:",
+        (Tag::Warn, Mode::Human) => "[WARN]",
+        (Tag::Warn, Mode::Agent) => "WARN:",
+        (Tag::Error, Mode::Human) => "[ERROR]",
+        (Tag::Error, Mode::Agent) => "ERR:",
+    };
+    writeln!(out, "{tag} {}", terminal_text(message))
+}
+/// A status line for stderr, where it cannot corrupt results.
+pub fn progress(err: &mut dyn Write, mode: Mode, message: &str) -> io::Result<()> {
+    let prefix = if mode == Mode::Agent {
+        ""
+    } else {
+        "[gws-cache] "
+    };
+    writeln!(err, "{prefix}{}", terminal_text(message))
 }
 pub fn rows(
     out: &mut dyn Write,
@@ -52,14 +74,14 @@ pub fn rows(
         let mut table = comfy_table::Table::new();
         let width = cli_command_kit::terminal_width();
         table
-            .load_preset(comfy_table::presets::ASCII_FULL)
+            .load_style(STYLE)
             .set_content_arrangement(comfy_table::ContentArrangement::Dynamic)
             .set_width(if width == 0 {
                 100
             } else {
-                width.clamp(40, 160) as u16
+                u16::try_from(width).unwrap_or(u16::MAX)
             })
-            .set_header(headers);
+            .set_header(headers.iter().map(|h| h.replace('_', " ").to_uppercase()));
         for row in rows {
             table.add_row(row);
         }

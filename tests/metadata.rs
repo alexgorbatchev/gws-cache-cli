@@ -49,6 +49,33 @@ async fn bare_root_displays_help_successfully() {
 }
 
 #[tokio::test]
+async fn a_subject_without_a_verb_displays_its_help() {
+    for (subject, verb) in [
+        ("topic", "Start tracking"),
+        ("message", "timeline"),
+        ("event", "calendar entries"),
+        ("cache", "currently holds"),
+    ] {
+        let mut out = Vec::new();
+        let status = gws_cache_cli::entry(
+            ["gws-cache", subject].map(OsString::from),
+            &mut out,
+            &mut Vec::new(),
+            Mode::Agent,
+            &CancellationToken::new(),
+        )
+        .await;
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(status, 0, "{subject}");
+        assert!(
+            out.contains(&format!("command: gws-cache {subject}\n")),
+            "{out}"
+        );
+        assert!(out.contains(verb) && out.contains("--timeout"), "{out}");
+    }
+}
+
+#[tokio::test]
 async fn all_help_paths_are_agent_aware_and_never_open_the_cache() {
     for mode in [Mode::Human, Mode::Agent] {
         let paths = [
@@ -138,7 +165,7 @@ async fn cancellation_and_broken_writers_are_reported_without_panics() {
         .await,
         130
     );
-    assert!(String::from_utf8(err).unwrap().starts_with("[ERR]"));
+    assert!(String::from_utf8(err).unwrap().starts_with("[ERROR]"));
 }
 
-const INSTALL_TEXT: &str = "Install the gws-cache skill using the Skills CLI:\n\n  npx skills add alexgorbatchev/gws-cache-cli-rust --skill gws-cache\n\nSkill:\n\n  https://github.com/alexgorbatchev/gws-cache-cli-rust/tree/main/skills/gws-cache\n";
+const INSTALL_TEXT: &str = "Install the gws-cache skill using the Skills CLI:\n\n  npx skills add alexgorbatchev/gws-cache-cli --skill gws-cache\n\nSkill:\n\n  https://github.com/alexgorbatchev/gws-cache-cli/tree/main/skills/gws-cache\n";

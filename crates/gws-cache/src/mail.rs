@@ -1,5 +1,5 @@
 use crate::{
-    Classifier, Client, Error, Result, Store, Window,
+    Classifier, Client, Error, Progress, Result, Store, Window,
     model::{MailSyncResult, Topic},
 };
 use chrono::{DateTime, TimeDelta, Utc};
@@ -12,6 +12,8 @@ pub struct MailOptions {
     pub since: Window,
     pub since_explicit: bool,
     pub max_threads: usize,
+    /// Receives human-readable status lines.
+    pub progress: Progress,
 }
 impl Default for MailOptions {
     fn default() -> Self {
@@ -20,6 +22,7 @@ impl Default for MailOptions {
             since: Window::Relative(TimeDelta::weeks(4)),
             since_explicit: false,
             max_threads: 25,
+            progress: Progress::default(),
         }
     }
 }
@@ -110,6 +113,7 @@ async fn run(
 ) -> Result<MailSyncResult> {
     validate(options, cancel)?;
     let topic_id = topic.map(|t| t.id);
+    let progress = &options.progress;
     let run_id = store.start_run(topic_id, now)?;
     let mut result = MailSyncResult {
         target: target.into(),
@@ -154,6 +158,7 @@ async fn run(
             let scoped = cutoff.map_or(query.clone(), |at| {
                 format!("{query} after:{}", at.timestamp())
             });
+            progress.send(format!("Querying Gmail for {target:?}: {scoped:?}..."));
             for summary in client.list_threads(&scoped, cancel).await? {
                 if summary.id.is_empty() {
                     return Err(Error::Invalid(
@@ -166,8 +171,15 @@ async fn run(
             }
         }
         result.threads_listed = threads.len();
+        progress.send(format!(
+            "Found {} conversation(s) for {}{target:?}",
+            threads.len(),
+            if topic.is_some() { "topic " } else { "" }
+        ));
+        let total = threads.len();
         let mut spent = 0;
-        for summary in threads {
+        for (index, summary) in threads.into_iter().enumerate() {
+            let position = index + 1;
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled);
             }
@@ -175,6 +187,10 @@ async fn run(
                 if let Some(topic_id) = topic_id {
                     store.attach_thread(&summary.id, topic_id)?;
                 }
+                progress.send(format!(
+                    "[{position}/{total}] Thread {} cached at history {} (skipped)",
+                    summary.id, summary.history_id
+                ));
                 continue;
             }
             if spent >= options.max_threads {
@@ -205,15 +221,24 @@ async fn run(
                 &summary.history_id
             };
             let newest = max_history(&result.max_history_id, &detail.history_id)?;
-            result.messages_ingested +=
+            let ingested =
                 store.ingest_thread(&detail, topic_id, history, &summary.snippet, rules, now)?;
+            result.messages_ingested += ingested;
             result.threads_fetched += 1;
+            progress.send(format!(
+                "[{position}/{total}] Ingested thread {} ({ingested} msgs)",
+                summary.id
+            ));
             result.max_history_id = newest;
         }
         if let Some(topic_id) = topic_id {
             let watermark = if result.threads_remaining == 0 {
                 store.max_message_date(topic_id)?
             } else {
+                progress.send(format!(
+                    "Holding the sync watermark for {target:?}: {} conversation(s) still to collect",
+                    result.threads_remaining
+                ));
                 0
             };
             store.update_topic_state(topic_id, &result.max_history_id, watermark, now)?;

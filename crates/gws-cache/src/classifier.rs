@@ -1,4 +1,4 @@
-use crate::{Result, model::Header};
+use crate::{Error, Result, model::Header, pattern};
 use regex::Regex;
 use serde::Deserialize;
 use std::path::Path;
@@ -32,13 +32,16 @@ pub struct Classification {
 }
 
 pub struct Classifier {
-    senders: Vec<Regex>,
-    snippets: Vec<Regex>,
+    senders: Vec<(String, Regex)>,
+    snippets: Vec<(String, Regex)>,
 }
 impl Classifier {
     pub fn new(rules: Rules) -> Result<Self> {
-        let compile = |patterns: Vec<String>| -> Result<Vec<Regex>> {
-            patterns.into_iter().map(|p| Ok(Regex::new(&p)?)).collect()
+        let compile = |patterns: Vec<String>| -> Result<Vec<(String, Regex)>> {
+            patterns
+                .into_iter()
+                .map(|p| Ok((p.clone(), Regex::new(&pattern::from_go(&p))?)))
+                .collect()
         };
         Ok(Self {
             senders: compile(rules.sender_patterns)?,
@@ -46,6 +49,12 @@ impl Classifier {
         })
     }
     pub fn load(path: &Path) -> Result<Self> {
+        Self::read(path).map_err(|source| Error::Rules {
+            path: path.display().to_string(),
+            source: Box::new(source),
+        })
+    }
+    fn read(path: &Path) -> Result<Self> {
         let mut rules = Rules::default();
         match std::fs::read(path) {
             Ok(bytes) => {
@@ -87,7 +96,7 @@ impl Classifier {
             (&self.senders, from, "sender"),
             (&self.snippets, snippet, "snippet"),
         ] {
-            if let Some(pattern) = patterns.iter().find(|p| p.is_match(value)) {
+            if let Some((pattern, _)) = patterns.iter().find(|(_, p)| p.is_match(value)) {
                 return automated(format!("{prefix}:{pattern}"));
             }
         }

@@ -146,8 +146,17 @@ fn additional_rules_are_loaded_without_silencing_configuration_errors() {
             .classify("human@example.com", "Hello", &[])
             .is_automated
     );
+    std::fs::write(&path, br#"{"sender_patterns":["\\Qorder{a}\\E"]}"#).unwrap();
+    assert_eq!(
+        Classifier::load(&path)
+            .unwrap()
+            .classify("order{a}@example.com", "", &[])
+            .reason,
+        r"sender:\Qorder{a}\E"
+    );
     std::fs::write(&path, "{").unwrap();
-    assert!(Classifier::load(&path).is_err());
+    let message = Classifier::load(&path).err().unwrap().to_string();
+    assert!(message.contains("rules.json"), "{message}");
     std::fs::write(&path, br#"{"sender_patterns":["("]}"#).unwrap();
     assert!(Classifier::load(&path).is_err());
     assert!(Classifier::load(temp.path()).is_err());

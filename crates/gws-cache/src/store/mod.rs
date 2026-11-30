@@ -84,13 +84,13 @@ impl Store {
         self.topic(slug)
     }
     pub fn delete_topic(&mut self, slug: &str) -> Result<()> {
-        if self
-            .connection
-            .execute("DELETE FROM topics WHERE slug=?1", [slug])?
-            == 0
-        {
+        let tx = self.connection.transaction()?;
+        if tx.execute("DELETE FROM topics WHERE slug=?1", [slug])? == 0 {
             return Err(Error::TopicNotFound(slug.into()));
         }
+        // Records shared with another topic keep a topic the Go reader can see.
+        migration::assign_missing_topics(&tx)?;
+        tx.commit()?;
         Ok(())
     }
     pub fn add_query(&mut self, topic_id: i64, query: &str) -> Result<()> {
@@ -121,10 +121,15 @@ impl Store {
         )?)
     }
     pub fn attach_thread(&mut self, id: &str, topic_id: i64) -> Result<()> {
-        self.connection.execute(
+        let tx = self.connection.transaction()?;
+        for statement in [
             "INSERT OR IGNORE INTO thread_topics(thread_id,topic_id) VALUES (?1,?2)",
-            params![id, topic_id],
-        )?;
+            "UPDATE threads SET topic_id=?2 WHERE id=?1 AND topic_id IS NULL",
+            "UPDATE messages SET topic_id=?2 WHERE thread_id=?1 AND topic_id IS NULL",
+        ] {
+            tx.execute(statement, params![id, topic_id])?;
+        }
+        tx.commit()?;
         Ok(())
     }
     pub fn ingest_thread(
@@ -138,7 +143,7 @@ impl Store {
     ) -> Result<usize> {
         let messages = convert_thread(detail, rules, now)?;
         let tx = self.connection.transaction()?;
-        tx.execute("INSERT INTO threads(id,history_id,snippet,last_synced_at) VALUES (?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET history_id=excluded.history_id,snippet=excluded.snippet,last_synced_at=excluded.last_synced_at", params![detail.id,history,snippet,now])?;
+        tx.execute("INSERT INTO threads(id,history_id,snippet,last_synced_at,topic_id) VALUES (?1,?2,?3,?4,?5) ON CONFLICT(id) DO UPDATE SET topic_id=COALESCE(excluded.topic_id,threads.topic_id),history_id=excluded.history_id,snippet=excluded.snippet,last_synced_at=excluded.last_synced_at", params![detail.id,history,snippet,now,topic_id])?;
         if let Some(topic) = topic_id {
             tx.execute(
                 "INSERT OR IGNORE INTO thread_topics(thread_id,topic_id) VALUES (?1,?2)",
@@ -146,7 +151,7 @@ impl Store {
             )?;
         }
         for m in &messages {
-            tx.execute("INSERT INTO messages(id,thread_id,internal_date,date_iso,from_address,from_name,to_address,subject,snippet,body_plain,is_automated,classification_reason,created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) ON CONFLICT(id) DO UPDATE SET thread_id=excluded.thread_id,internal_date=excluded.internal_date,date_iso=excluded.date_iso,from_address=excluded.from_address,from_name=excluded.from_name,to_address=excluded.to_address,subject=excluded.subject,snippet=excluded.snippet,body_plain=excluded.body_plain,is_automated=excluded.is_automated,classification_reason=excluded.classification_reason", params![m.id,m.thread_id,m.internal_date,m.date_iso,m.from_address,m.from_name,m.to_address,m.subject,m.snippet,m.body_plain,m.is_automated,m.classification_reason,m.created_at])?;
+            tx.execute("INSERT INTO messages(id,thread_id,internal_date,date_iso,from_address,from_name,to_address,subject,snippet,body_plain,is_automated,classification_reason,created_at,topic_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14) ON CONFLICT(id) DO UPDATE SET topic_id=COALESCE(excluded.topic_id,messages.topic_id),thread_id=excluded.thread_id,internal_date=excluded.internal_date,date_iso=excluded.date_iso,from_address=excluded.from_address,from_name=excluded.from_name,to_address=excluded.to_address,subject=excluded.subject,snippet=excluded.snippet,body_plain=excluded.body_plain,is_automated=excluded.is_automated,classification_reason=excluded.classification_reason", params![m.id,m.thread_id,m.internal_date,m.date_iso,m.from_address,m.from_name,m.to_address,m.subject,m.snippet,m.body_plain,m.is_automated,m.classification_reason,m.created_at,topic_id])?;
         }
         tx.commit()?;
         Ok(messages.len())

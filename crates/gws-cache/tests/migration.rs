@@ -41,23 +41,74 @@ fn migrates_actual_go_schema_and_timestamp_encodings_without_losing_membership()
         connection
             .query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))
             .unwrap(),
-        1
+        2
     );
     assert_eq!(
         connection
-            .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name='topic_id'",
-                [],
-                |r| r.get::<_, i64>(0)
-            )
+            .query_row("SELECT topic_id FROM messages", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        0
+        2
     );
     assert_eq!(
         connection
             .query_row("SELECT COUNT(*) FROM sync_runs", [], |r| r.get::<_, i64>(0))
             .unwrap(),
         1
+    );
+}
+
+/// The statements the Go application runs on every open and for each search.
+const GO_SEARCHES: [&str; 2] = [
+    "SELECT m.id, m.topic_id, m.internal_date FROM messages m WHERE m.topic_id IN (SELECT id FROM topics WHERE slug = 'first')",
+    "SELECT e.id, e.topic_id, e.start_time, e.end_time FROM calendar_events e WHERE e.calendar_id = 'primary'",
+];
+
+#[test]
+fn go_can_keep_using_an_opened_cache_and_its_writes_are_picked_up() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("cache.db");
+    drop(Store::open(&path).unwrap());
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute_batch(include_str!("fixtures/go-schema.sql"))
+        .unwrap();
+    connection.execute_batch("INSERT INTO topics(id,slug,display_name) VALUES (1,'first','First'),(2,'second','Second');
+        INSERT INTO threads(id,topic_id,history_id,last_synced_at) VALUES ('t',1,'99',CURRENT_TIMESTAMP);
+        INSERT INTO messages(id,thread_id,topic_id,internal_date,date_iso,from_address,to_address,subject,snippet) VALUES ('m','t',1,0,'1970-01-01T00:00:00Z','a@example.com','','Message','cached');
+        INSERT INTO calendar_sync_state VALUES ('primary','cursor',CURRENT_TIMESTAMP,'0001-01-01 00:00:00 +0000 UTC','2026-11-01 00:00:00 +0000 UTC');").unwrap();
+    for search in GO_SEARCHES {
+        connection.prepare(search).unwrap();
+    }
+    let mut store = Store::open(&path).unwrap();
+    let message = store.messages(&MessageFilter::default()).unwrap().remove(0);
+    assert_eq!((message.topic_id, message.topic_ids), (Some(1), vec![1]));
+    let state = store.calendar_state("primary").unwrap().unwrap();
+    assert_eq!(state.window_start, None);
+    assert!(state.window_end.is_some());
+    store.attach_thread("t", 2).unwrap();
+    store.delete_topic("first").unwrap();
+    let message = store.messages(&MessageFilter::default()).unwrap().remove(0);
+    assert_eq!((message.topic_id, message.topic_ids), (Some(2), vec![2]));
+}
+
+#[test]
+fn first_rust_schema_gains_the_go_topic_columns() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("cache.db");
+    drop(Store::open(&path).unwrap());
+    let connection = Connection::open(&path).unwrap();
+    connection.execute_batch("DROP INDEX idx_messages_topic_date; DROP INDEX idx_messages_topic_automated;
+        ALTER TABLE threads DROP COLUMN topic_id; ALTER TABLE messages DROP COLUMN topic_id;
+        INSERT INTO topics(id,slug,display_name) VALUES (1,'first','First');
+        INSERT INTO threads(id,history_id,last_synced_at) VALUES ('t','99',CURRENT_TIMESTAMP);
+        INSERT INTO thread_topics VALUES ('t',1);
+        INSERT INTO messages(id,thread_id,internal_date,date_iso,from_address,to_address,subject,snippet) VALUES ('m','t',0,'1970-01-01T00:00:00Z','a@example.com','','Message','cached');
+        PRAGMA user_version=1;").unwrap();
+    drop(connection);
+    let store = Store::open(&path).unwrap();
+    assert_eq!(
+        store.messages(&MessageFilter::default()).unwrap()[0].topic_id,
+        Some(1)
     );
 }
 
