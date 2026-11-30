@@ -6,3 +6,4 @@
 /.pi-subagents/
 *.sqlite-wal
 *.sqlite-shm
+/.state/
