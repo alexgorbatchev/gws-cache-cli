@@ -19,7 +19,7 @@ The final Go implementation is on the `go-legacy` branch.
 - Format and lint: `just lint`.
 - Full local gate: `just check`.
 - Optimized executable: `just build`, producing `bin/gws-cache`.
-- CI (`.github/workflows/ci.yml`) runs `just check` on Linux. Pushing a `v*` tag builds and publishes release archives named `gws-cache_<version>_<os>_<arch>` and `gws-cache_<os>_<arch>` plus `checksums.txt`.
+- CI (`.github/workflows/ci.yml`) runs `just check` on Linux. Pushing a `v*` tag builds and publishes release archives named `gws-cache_<version>_<os>_<arch>` plus `checksums.txt`.
 
 ## Contracts
 
