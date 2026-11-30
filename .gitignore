@@ -1,24 +1,9 @@
-# Compiled binaries and release artifacts
-bin/
-dist/
-
-# Test binaries, coverage and profiling output
-*.test
-*.out
-*.prof
-coverage.html
-
-# Local SQLite caches
-*.db
-*.db-journal
-*.db-wal
-
-# Local scratch space
-.tmp/
-.workspaces/
-.codegraph
-
-# IDE and OS files
-.DS_Store
-.idea/
-.vscode/
+/target/
+/bin/
+/.tmp/
+/.cache/
+/.codegraph/
+/.pi-subagents/
+*.sqlite-wal
+*.sqlite-shm
+/.state/

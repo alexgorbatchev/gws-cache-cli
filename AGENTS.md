@@ -1,86 +1,37 @@
 ---
-created_on: 2026-07-30 16:00
-last_modified: 2026-09-17 12:00
+created_on: 2026-10-14 18:22
+last_modified: 2026-11-30 13:30
 status: current
 ---
 
-# gws-cache Agent Guidelines
+# GWS Cache CLI
 
-Workspace for `gws-cache` — a generic local SQLite caching layer for Gmail threads and Google Calendar accessed via the `gws` CLI.
-Repository: `https://github.com/alexgorbatchev/gws-cache-cli`
-Module path: `github.com/alexgorbatchev/gws-cache-cli`
+`gws-cache` manages a local Gmail and Calendar cache through the internal `crates/gws-cache` package in this repository's Cargo workspace. Use Rust, Cargo, just and the installed `gws` for runtime synchronization.
 
-## Shared Commands
-- Build executable: `just build` (outputs to `./bin/gws-cache`)
-- Run in human mode: `just run <args>`
-- Run in agent mode: `just run-ai <args>` (sets `AGENT=1`)
-- Run unit tests: `just test` (`go test -race ./...`)
-- Lint: `just lint` (`gofmt -l .`, `go mod tidy -diff`, `go vet ./...`)
-- Lint and test together: `just check`
-- Coverage report: `just coverage` (generates `coverage.out`)
-- Clean build artifacts: `just clean`
+The final Go implementation is on the `go-legacy` branch.
 
-## Architecture Map
-- `cmd/gws-cache/main.go`: Thin entrypoint. Installs the signal handler and executes the command tree.
-- `internal/cli/`: Cobra command tree, organized subject first (`cache`, `event`, `message`, `topic`), plus the dual-mode output layer (`output.go`).
-- `internal/store/`: CGO-free SQLite schema and store operations (`modernc.org/sqlite`). Owns `ErrTopicNotFound`.
-- `internal/topic/`: Topic registration service (`RegisterTopic`, `ListTopics`, `DeleteTopic`).
-- `internal/mailsync/`: High-watermark incremental sync engine (`SyncTopic`, `SyncAllTopics`, `SyncQuery`).
-- `internal/message/`: Gmail payload parsing, classification and thread ingestion. Every sync path goes through it.
-- `internal/timewindow/`: Parses `--since` / `--past` / `--future` expressions into a `Window` that distinguishes unbounded from unset.
-- `internal/exporter/`: Markdown and JSON timeline formatting (`ExportTopic`).
-- `internal/event/`: Google Calendar sync and deterministic topic matching (`Engine.Sync`), named for the `event` subject it backs.
-- `internal/classifier/`: Rule-based automated versus human mail classifier, with optional user rules at `$XDG_CONFIG_HOME/gws-cache/classifier.json`.
-- `internal/gws/`: `gws` CLI client. Exports the concrete `Client` struct; consumers declare the narrow interfaces they need.
-- `skill/SKILL.md`: Agent skill documentation.
-- `.github/workflows/verify.yml`: Reusable check pipeline, called by both `ci.yml` and `release.yml`.
-- `.github/workflows/release.yml`: GoReleaser release pipeline for `v*` tags.
+## Commands
 
-## Mandatory Maintenance & Development Boundaries
+- Prepare development dependencies: `just setup`.
+- Run: `just run cache status`.
+- Agent mode: `just run-ai cache status`.
+- Test: `just test`.
+- Format and lint: `just lint`.
+- Full local gate: `just check`.
+- Optimized executable: `just build`, producing `bin/gws-cache`.
+- CI (`.github/workflows/ci.yml`) runs `just check` on Linux. Pushing a `v*` tag builds and publishes release archives named `gws-cache_<version>_<os>_<arch>` plus `checksums.txt`.
 
-### 1. Mandatory Code Testing & Coverage
-Any time code is modified such that runtime results change, a corresponding test file MUST be updated/added as well. Maintain $\ge 90\%$ statement coverage in every package under `internal/` (`just coverage`). Tests MUST be table-driven wherever cases vary only by input and expected output.
+## Contracts
 
-### 2. Keep Skill Documentation in Sync
-Whenever CLI commands, subcommands, flags, default parameters, or package behavior change, you MUST immediately update `skill/SKILL.md` and the `# Options & Flags` tables in `README.md` to keep documentation in 100% sync.
-
-### 3. No Live Network Calls in Tests
-Tests MUST never reach Gmail or Google Calendar. Engine tests supply a fake implementing the consumer-side interface (`mailsync.ThreadFetcher`, `calendar.EventLister`). Tests that must exercise the real `exec` path install a stand-in `gws` executable in `t.TempDir()` and prepend it to `PATH`; they skip on Windows.
-
-### 4. No Binaries or Databases in Git
-Compiled binaries (`bin/`, `dist/`) and SQLite database files (`*.db`, `*.db-wal`, `*.db-journal`) MUST be excluded via `.gitignore` and never committed.
-
-### 5. Automated CI/CD Release Pipeline
-Release binaries are compiled and published automatically by GitHub Actions whenever a version tag (`v*`) is pushed. Never manually upload locally built binaries to GitHub Releases.
-
-### 6. Automatic Instruction Recording
-Automatically record any new project conventions or user instructions in this `AGENTS.md` file without requiring the user to ask. Check with the user first if instructions conflict with existing rules.
-
-### 7. Dual-Mode Output Is Mandatory
-Every output pathway MUST honour `AGENT=1`. Human mode uses aligned tables via `tablewriter` and `[OK]` / `[ERROR]` text tags; agent mode emits tab-separated `key:value` lines with no tables, dividers, padding or truncation. Emoji are prohibited in both modes. All rendering goes through `internal/cli/output.go`; commands MUST NOT write to stdout directly.
-
-### 8. Subject-First, Content-Owned Command Structure
-Commands follow `gws-cache <subject> <verb>`, at most three levels deep, and never a verb at the top level. Each content type owns both its fetch and its read, so `message` and `event` take the same verbs (`sync`, `search`) and must stay symmetric: a verb added to one is a gap in the other until justified. A `topic` only names a saved search; it never fetches. Avoid a subject that exists to hold a single verb unless it is a namespace expected to grow. Help screens are rendered by `cobra-help-tree`; do not hand-roll help output.
-
-### 8a. No Pseudo-Records in the Schema
-Content that belongs to no saved search has a NULL `topic_id`, never a reserved sentinel row. A magic row (the former `inbox-scan` topic with id 0) leaks a storage workaround into the command tree and into every query that then has to exclude it.
-
-### 9. Windows Are Parsed, Never Guessed
-All lookback and lookahead flags go through `internal/timewindow`. `all` MUST reach the API as an unbounded request, never as a silent default window. Never reuse a lookback parser for a lookahead bound.
-
-### 10. Errors Are Wrapped, Never Swallowed
-Wrap errors with `%w` and context describing the attempted operation. Discarding an error with `_` requires a comment saying why. Branch on error kind with `errors.Is` and a sentinel (`store.ErrTopicNotFound`), never on a message string — a database failure must never be mistaken for a missing record.
-
-### 11. Standard Library First
-Never hand-roll what the standard library provides: `net/mail` for addresses and dates, `strings.EqualFold`, `strings.TrimSpace`. Every subprocess call uses `exec.CommandContext` with the deadline from `--timeout`.
-
-### 12. Limits Must Never Silently Drop Data
-A limit bounds *work per run*, never the data set. Apply a budget to the expensive fetch, not to the listing, so repeated runs drain a backlog instead of re-reading the same page. Count and report whatever the budget did not reach (`ThreadsRemaining`), surface it on stdout as `[WARN]` / `WARN:` beside the result, and never let a partial run read as a complete one. Paginated APIs MUST be followed to the end (`nextPageToken`) before any limit is reasoned about.
-
-Any command whose result a script would branch on MUST offer `--format json`. A caller must never have to match on prose to learn whether a run was complete. JSON output is emitted alone on stdout, with no status tags mixed in and progress kept on stderr, and internal cursors such as a Google sync token are excluded from it.
-
-### 13. Never Advance a Watermark Past Uncollected Data
-The incremental high-watermark means "everything older than this is cached", so it is derived from the store (`MaxMessageInternalDate`), never from what one run happened to download, and it is held back entirely while any backlog remains. Advancing it past records a run did not collect strands them permanently: later incremental syncs start after them and even `--force-full` will not look back that far.
-
-### 14. No Vendor-Specific Data in the Binary
-The classifier ships generic rules only. Anything naming a specific vendor, product or employer belongs in the user's `classifier.json`.
+- Keep CLI parsing native to Clap. Validate arguments and cross-flag windows before opening the cache; load classification rules only for incoming mail.
+- Use the internal library's concrete SQLite, classification, sync and export APIs. Preserve overlapping topic membership, composite calendar identity, sparse cancellation and atomic cursor commits.
+- Keep timeout per subprocess. Nonpositive Go durations disable the deadline while SIGINT/SIGTERM cancellation remains active. Preserve Unix group termination and child reaping.
+- Keep JSON stdout a single valid document, including empty arrays. Emit progress, skipped-thread warnings and the single returned error through stderr. In table output, report a partial sync and a failed topic on stdout beside the result they qualify. Any failed topic in an all-topic sync must make the command fail after reporting outcomes.
+- Keep caches readable by the Go releases: retain their columns, store unknown times as Go's zero time, and never reset a cache another version can open.
+- Accept what the Go releases accepted on the command line: empty filters mean unset, boolean flags take `=true`/`=false`, and string values may start with a dash.
+- Route printed paths through `cli-command-kit`; retain original paths for filesystem and subprocess operations. Preserve actual cached contents in JSON/export data.
+- Generate shell completion into memory before writing to fallible output.
+- Maintain `skills/gws-cache/SKILL.md` in the same change as commands, arguments, flags, defaults, environment, output and side effects; update metadata and run its live interface check. Keep one canonical usage file; the executable prints its compiled installation pointer.
+- Any runtime-result change requires a corresponding behavioral test change and at least 90% line coverage. Keep red/green and source-disable/restore evidence under `.tmp/`.
+- Use isolated local subprocesses and SQLite fixtures for verification. Never read user credentials, cache or mail, or perform live Google requests as a test shortcut.
+- Scope formatters to this package and preserve ownership of other packages. Keep standing rules here and progress/evidence in separate documents.

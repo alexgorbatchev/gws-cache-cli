@@ -1,215 +1,122 @@
-`gws-cache` keeps a local copy of your Gmail conversations and Google Calendar events so you can search, read and export them instantly, without waiting on the network.
+Search and export Gmail and Google Calendar from a local SQLite cache.
 
 # What It Does
 
-- Groups related emails into named topics, such as newsletters, billing or a particular project.
-- Keeps each topic up to date by fetching only what has changed since the last run.
-- Searches everything saved locally by words, sender, topic or date, with no network round trip.
-- Writes a topic's history out as a Markdown or JSON timeline.
-- Saves a copy of recent mailbox conversations, skipping anything already stored.
-- Keeps a local copy of your calendar, including events that were later cancelled.
-- Separates automatic notifications and receipts from mail a person actually wrote.
+- Tracks topics backed by Gmail queries and caches thread snippets.
+- Synchronizes calendar events, including updates and cancellations.
+- Searches and exports saved records offline in human or agent mode.
 
 # How It Works
 
-- You name a topic and give it an email search, for example everything from your billing address.
-- Each time you sync, `gws-cache` asks Google for the mail matching that search and stores it on your machine. You can also fetch a one-off search without tracking it.
-- On later syncs it only asks for mail newer than what it already has, so repeat runs are quick.
-- Anything already saved is left alone, so syncing twice costs almost nothing.
-- Each run downloads a bounded number of new conversations. If more are waiting, it says so and the next run picks up where it left off, so nothing is ever quietly left behind.
-- Searching, listing and exporting read the local copy only, so they return immediately and work offline.
-- Calendar events are copied the same way, and events removed from your calendar stay in the local copy marked as cancelled.
-- Every command prints a readable table by default, and switches to compact machine-readable lines when an automated tool runs it.
+- Add a topic, then sync it through your authenticated `gws` installation.
+- Repeat bounded mail syncs to collect remaining threads; unchanged histories reuse cached records.
+- Search saved mail and events or export a chronological topic timeline.
 
 # How it Really Works
 
-- All state lives in one SQLite database, created at `$XDG_CACHE_HOME/gws-cache/cache.db` and opened through the CGO-free `modernc.org/sqlite` driver.
-- Gmail and Google Calendar are reached by invoking the [`gws`](https://github.com/googleworkspace/cli) CLI as a subprocess and parsing its JSON, so `gws-cache` never handles your OAuth credentials itself.
-- Thread and event listings follow `nextPageToken` to the end. Gmail pages at 100 threads and Calendar at 250 events, so reading a single page would silently truncate the window.
-- Topic sync keeps a high-watermark per topic: the newest cached message `internalDate`, minus a 24 hour overlap, translated into a Gmail `after:` term. Passing `--since` explicitly overrides that watermark for the run.
-- Before fetching a conversation, the cached `historyId` is compared with the one Gmail reports; a match skips the fetch entirely.
-- `--max-threads` is a per-run budget on downloads, not a cap on the listing. Cached conversations cost nothing against it, anything it does not reach is counted and reported, and the watermark is held back until the window is fully cached — so a bounded run can never strand mail behind the mark.
-- Calendar sync stores the `nextSyncToken` Google returns and replays it for delta ingestion, falling back to a bounded `timeMin`/`timeMax` window when the token is rejected.
-- Calendar events are matched to topics by whole-word search over the event summary and description, with longer topic names taking precedence, so the same event always resolves to the same topic.
-- Classification is rule based: the RFC 3834 `Auto-Submitted` and RFC 2369 `List-Unsubscribe` headers decide first, then regular expressions over the sender and snippet.
-- Every subprocess call runs under a context deadline set by `--timeout`, and `Ctrl-C` cancels the run in progress.
-
-# Prerequisites
-
-- [`gws`](https://github.com/googleworkspace/cli), the Google Workspace CLI, installed and on your `PATH`: `npm install -g @googleworkspace/cli`.
-- A Google Cloud project with the [Gmail API](https://console.cloud.google.com/apis/library/gmail.googleapis.com) and the [Google Calendar API](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com) enabled. Running `gws auth setup` will do this for you.
-- An authenticated `gws` session covering both services: `gws auth login -s gmail,calendar`. The read-only scopes `https://www.googleapis.com/auth/gmail.readonly` and `https://www.googleapis.com/auth/calendar.readonly` are enough.
+- Every domain command opens the selected SQLite database, creating it when missing. The default is `$XDG_CACHE_HOME/gws-cache/cache.db` or the platform cache directory. This local cache contains email addresses, snippets and calendar details.
+- Online commands execute `gws`; offline searches, topic management, exports and status do not request cloud data. Gmail full message bodies and attachments are not downloaded.
+- Mail classification reads optional `gws-cache/classifier.json` under the XDG/platform config directory. Its `sender_patterns` and `snippet_patterns` are Go regular expressions added to the built-in ones, except that `\w`, `\d`, `\s` and `\b` match Unicode. Invalid custom rules fail mail sync while offline commands remain usable.
+- Mail sync limits uncached fetch attempts to 25 per topic/query by default. Remaining work is explicit; failed downloads remain in the backlog. Topics can share the same cached thread.
+- Calendar records and their cursor commit atomically. Explicit windows and `--force-full` replace the calendar's cached events with the requested window; only HTTP 410 expires a cursor. A failed replacement after 410 leaves that calendar empty.
+- Opening a cache written by the Go releases (2.0.1 and earlier) upgrades it in place and keeps every record. Those releases can still read the upgraded cache and sync mail into it, but their `event sync` fails on it. Removing topics retains cached records.
+- Human output uses tables; `AGENT=1` uses compact key:value records. Text records and statuses neutralize control characters; cached data and JSON retain their contents. JSON stdout remains one document, including empty arrays. Progress, skipped-thread warnings and the final error go to stderr; table output reports an incomplete sync on stdout beside its result. Exit 0 includes bounded partial thread sync, 1 reports failures, and 130 reports local cancellation.
+- Nonpositive `--timeout` disables the deadline. Positive deadlines apply to each subprocess, including pipe drainage. Unix cancellation terminates the subprocess group; non-Unix cancellation stops the direct child.
 
 # Installation
 
-Download the archive for your platform from the [latest release](https://github.com/alexgorbatchev/gws-cache-cli/releases/latest), unpack it and move the binary onto your `PATH`. For example, on macOS with Apple Silicon:
+Download the archive for your platform from [GitHub Releases](https://github.com/alexgorbatchev/gws-cache-cli/releases) and put the `gws-cache` executable on `PATH`. Releases cover Linux, macOS and Windows on amd64 and arm64. Contributor build instructions are in [AGENTS.md](AGENTS.md). The last Go revision is on the `go-legacy` branch.
 
-```bash
-curl -L https://github.com/alexgorbatchev/gws-cache-cli/releases/download/v2.0.0/gws-cache_2.0.0_darwin_arm64.tar.gz | tar -xz
-sudo mv gws-cache /usr/local/bin/
-```
+# Setup
+
+- [Google Workspace CLI](https://github.com/googleworkspace/cli) — install and authenticate `gws` for Gmail and Calendar sync. Offline operations require no Google credentials.
 
 # Quick Start
 
-Commands are named after the thing they act on: `topic` for the searches you
-want kept up to date, `message` and `event` for fetching and reading each kind
-of content, and `cache` for the local copy itself.
+```sh
+gws-cache topic add work --name Work --query 'label:work'
+AGENT=1 gws-cache topic list
+gws-cache message sync work --format json
+gws-cache message search planning --topic work --since all --format json
+gws-cache message export work --since all
+gws-cache event sync --past 30d --future 8w
+```
 
-```bash
-# Name a search you want kept up to date
-gws-cache topic add newsletters --name "Tech Newsletters" --query "category:promotions"
+Sample Output after adding the topic, as verified by the offline fixture:
 
-# Fetch its mail into the local copy
-gws-cache message sync newsletters
-
-# Fetch a one-off search without tracking it
-gws-cache message sync --query "is:unread"
-
-# Search everything saved locally
-gws-cache message search "digest"
-
-# Write a topic out as a timeline
-gws-cache message export newsletters --format markdown
-
-# Copy your calendar and read it back
-gws-cache event sync
-gws-cache event search "standup"
-
-# See what the local copy holds
-gws-cache cache status
+```text
+slug:work	name:Work	search:label:work	last_synced:never
 ```
 
 # Options & Flags
 
-Global flags apply to every command.
+| Flag | Short | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `--db <path>` | — | Platform cache path | SQLite cache file; a quoted `~/` expands. The XDG cache directory takes priority over the platform one. |
+| `--timeout <duration>` | — | `2m0s` | Per-request Go duration; nonpositive disables deadline. |
+| `--version` | `-v` | `false` | Print raw version and exit. |
+| `--help` | `-h` | `false` | Print help without opening the cache. |
+
+`gws-cache topic add`
 
 | Flag | Short | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `--db <path>` | | `$XDG_CACHE_HOME/gws-cache/cache.db` | Path to the local cache file; quoted `~/` paths expand to your home directory. Help and status display paths inside your home with `~`. |
-| `--timeout <duration>` | | `2m0s` | How long to wait for a single Google Workspace request |
-| `--version` | `-v` | | Print the version and exit |
-| `--help` | `-h` | | Show the command tree |
+| `--name` | — | Empty | Display name, falling back to topic slug. |
+| `--query` | — | Empty | Gmail query, falling back to display name. |
 
-`topic add <name>`
+`gws-cache message sync`
 
 | Flag | Short | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `--name <text>` | | slug | Friendly name to show in listings |
-| `--query <search>` | | | Email search to collect for this topic |
+| `--all` | — | `false` | Sync every tracked topic. |
+| `--query` | — | Unset | Ad-hoc query; choose this, a topic, or all. |
+| `--force-full` | — | `false` | Refetch unchanged matching threads. |
+| `--since` | — | `4w` | Lookback window; explicit values replace warm state. |
+| `--max-threads` | — | `25` | Uncached fetch-attempt budget per topic/query; zero or less means 25. |
+| `--format` | — | `table` | Table or JSON. |
 
-`message sync [topic]`
-
-| Flag | Short | Default | Description |
-| :--- | :--- | :--- | :--- |
-| `--all` | | `false` | Sync every topic you track |
-| `--query <search>` | | | Fetch a one-off search instead of a topic |
-| `--force-full` | | `false` | Fetch everything again instead of only what changed |
-| `--since <window>` | | `4w` | How far back to look: a span, a date, or `all` |
-| `--max-threads <n>` | | `25` | New conversations to download in one run; the rest are reported and collected next run |
-| `--format <style>` | | `table` | Output style: `table` or `json` |
-
-`message search [words]`
+`gws-cache message search`
 
 | Flag | Short | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `--topic <name>` | | | Only look inside this topic |
-| `--since <window>` | | `14d` | How far back to search: a span, a date, or `all` |
-| `--human-only` | | `false` | Leave out automatic notifications and receipts |
-| `--format <style>` | | `table` | Output style: `table` or `json` |
+| `--topic` | — | Unset | Topic filter. |
+| `--since` | — | `14d` | Lookback window. |
+| `--human-only` | — | `false` | Select human email. |
+| `--format` | — | `table` | Table or JSON. |
 
-`message export <topic>`
-
-| Flag | Short | Default | Description |
-| :--- | :--- | :--- | :--- |
-| `--human-only` | | `true` | Leave out automatic notifications and receipts |
-| `--format <style>` | | `markdown` | Output style: `markdown` or `json` |
-| `--since <window>` | | `4w` | How far back to include: a span, a date, or `all` |
-
-`event sync`
+`gws-cache message export`
 
 | Flag | Short | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `--calendar-id <id>` | | `primary` | Which calendar to copy |
-| `--past <window>` | | `4w` | How far back to include: a span, a date, or `all` |
-| `--future <window>` | | `4w` | How far ahead to include: a span, a date, or `all` |
-| `--force-full` | | `false` | Fetch the whole window again instead of only what changed |
-| `--format <style>` | | `table` | Output style: `table` or `json` |
+| `--human-only` | — | `true` | Select human email; `=false` includes automated mail. |
+| `--since` | — | `4w` | Lookback window. |
+| `--format` | — | `markdown` | Markdown or JSON. |
 
-`event search [words]`
+`gws-cache event sync`
 
 | Flag | Short | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `--calendar-id <id>` | | `primary` | Which calendar to read |
-| `--topic <name>` | | | Only show entries matched to this topic |
-| `--since <window>` | | `4w` | How far back to include: a span, a date, or `all` |
-| `--format <style>` | | `table` | Output style: `table` or `json` |
+| `--calendar-id` | — | `primary` | Calendar to cache. |
+| `--past` | — | `4w` | Past window. |
+| `--future` | — | `4w` | Future window. |
+| `--force-full` | — | `false` | Replace cached scope. |
+| `--format` | — | `table` | Table or JSON. |
 
-# Incomplete Runs
+`gws-cache event search`
 
-`--max-threads` bounds how many *new* conversations a single run downloads, because each one is a separate request to Google. Already-cached conversations do not count against it.
+| Flag | Short | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `--calendar-id` | — | `primary` | Calendar filter. |
+| `--topic` | — | Unset | Matched-topic filter. |
+| `--since` | — | `4w` | Lookback window. |
+| `--format` | — | `table` | Table or JSON. |
 
-When a run cannot finish the window it says so on stdout and leaves the sync watermark where it was, so the next run continues from the same point instead of skipping ahead:
+Window syntax is `all`, UTC `YYYY-MM-DD`, or integer h/d/w/m/y (30-day months, 365-day years). Optional booleans accept bare flags or `=true`/`=false`.
 
-```console
-$ gws-cache message sync newsletters
-[WARN] newsletters: 25 of 118 new conversations fetched; 93 remaining, run again or raise --max-threads
-[OK] newsletters: 25 threads, 63 messages
+# Known Limits
 
-$ gws-cache message sync newsletters   # picks up where the last run stopped
-[WARN] newsletters: 25 of 93 new conversations fetched; 68 remaining, run again or raise --max-threads
-[OK] newsletters: 25 threads, 71 messages
-```
-
-Repeat the command until the warning stops, or pass a larger `--max-threads` to finish in one run.
-
-A partial run still exits `0`, because it succeeded at what it attempted. Rather than matching on the warning text, an automated caller should pass `--format json` and read `threads_remaining`:
-
-```console
-$ gws-cache message sync newsletters --max-threads 25 --format json
-{
-  "target": "newsletters",
-  "threads_listed": 118,
-  "threads_fetched": 25,
-  "threads_remaining": 93,
-  "messages_ingested": 63,
-  "max_history_id": "4412098"
-}
-```
-
-`threads_remaining` above zero means the cache is not yet complete: run the command again. `--all` always returns an array of these, one per topic, each carrying an `error` field if that topic failed. In JSON mode nothing else is written to stdout, and progress lines stay on stderr, so the output is safe to pipe straight into a parser.
-
-# Time Windows
-
-Every `--since`, `--past` and `--future` flag accepts the same three forms:
-
-- A span counted from now: `24h`, `30d`, `4w`, `2m`, `1y`.
-- A calendar date: `2026-06-01`.
-- `all`, which applies no bound in that direction.
-
-On a topic that has been synced before, `message sync` resumes from where it left off and ignores the default `--since`. Passing `--since` yourself overrides that and reaches back as far as you asked.
-
-# Agent Mode
-
-Setting `AGENT=1` switches every command to token-conservative output for automated callers: no tables, no dividers, no alignment padding, and full untruncated values as tab-separated `key:value` pairs.
-
-```bash
-AGENT=1 gws-cache topic list
-# slug:newsletters	name:Tech Newsletters	search:category:promotions	last_synced:never
-```
-
-# Classifying Automated Mail
-
-Out of the box, mail is treated as automatic when it declares the `Auto-Submitted` or `List-Unsubscribe` header, or when the sender looks like `no-reply@`, `do-not-reply@`, `notifications@`, `mailer-daemon@` or `postmaster@`.
-
-To add your own rules, create `$XDG_CONFIG_HOME/gws-cache/classifier.json`. Its patterns are Go regular expressions and are applied in addition to the built-in ones:
-
-```json
-{
-  "sender_patterns": ["(?i)no-reply@ashbyhq\\.com"],
-  "snippet_patterns": ["(?i)has requested a signature", "(?i)upcoming interview in 1 hour"]
-}
-```
+Automated checks use local SQLite files and stand-in `gws` executables on Linux; they never contact Google. `gws-cache skill` prints how to install the [usage skill](skills/gws-cache/SKILL.md). The [library](crates/gws-cache/README.md) documents migration and storage details.
 
 # License
 
-[MIT](LICENSE)
+MIT License, copyright 2026 Alex Gorbatchev. See [LICENSE](LICENSE).
