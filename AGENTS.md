@@ -32,6 +32,6 @@ The final Go implementation is on the `go-legacy` branch.
 - Route printed paths through `cli-command-kit`; retain original paths for filesystem and subprocess operations. Preserve actual cached contents in JSON/export data.
 - Generate shell completion into memory before writing to fallible output.
 - Maintain `skills/gws-cache/SKILL.md` in the same change as commands, arguments, flags, defaults, environment, output and side effects; update metadata and run its live interface check. Keep one canonical usage file; the executable prints its compiled installation pointer.
-- Any runtime-result change requires a corresponding behavioral test change and at least 90% line coverage. Keep red/green and source-disable/restore evidence under `.tmp/`.
+- For executable behavior changes, add or update meaningful behavioral tests and apply the coverage scope and metrics in the `programming` skill. Keep red/green and source-disable/restore evidence under `.tmp/`.
 - Use isolated local subprocesses and SQLite fixtures for verification. Never read user credentials, cache or mail, or perform live Google requests as a test shortcut.
 - Scope formatters to this package and preserve ownership of other packages. Keep standing rules here and progress/evidence in separate documents.
