@@ -10,10 +10,10 @@ Source behavior and MIT attribution come from [alexgorbatchev/gws-cache-cli](htt
 
 | Source functionality | Rust integration |
 | :--- | :--- |
-| `modernc.org/sqlite`, `database/sql` | `rusqlite` 0.43, bundled native SQLite transactions, optional rows and Chrono decoding. Default features disabled; bundled and Chrono explicitly enabled. |
-| Time arithmetic and zones | `chrono` 0.4.45 checked UTC arithmetic and `chrono-tz` 0.10.4 native IANA local-time resolution. |
+| `modernc.org/sqlite`, `database/sql` | `rusqlite` 0.44, bundled native SQLite transactions, optional rows and Chrono decoding. Default features disabled; bundled and Chrono explicitly enabled. |
+| Time arithmetic and zones | `chrono` 0.4.46 checked UTC arithmetic and `chrono-tz` 0.10.4 native IANA local-time resolution. |
 | `net/mail`, MIME words | `mailparse` 0.19 native header address parser, single-address extraction and date parser. |
-| Regex and JSON | `regex` 1.13.1, `serde`, `serde_json`; Unicode word boundaries use the Rust engine. |
+| Regex and JSON | `regex` 1.13.2, `serde`, `serde_json`; Unicode word boundaries use the Rust engine. |
 | HTML entities | `html-escape` 0.3 native decoding before timeline newline flattening. |
 | `os/exec`, contexts | Tokio process I/O, timers, cancellation tokens and native Unix groups/signals through `nix`. |
 | Wrapped errors | Native `thiserror` typed errors preserving their sources. |
